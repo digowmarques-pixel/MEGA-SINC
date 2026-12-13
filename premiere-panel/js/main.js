@@ -269,6 +269,12 @@
       s.className = "summary fail";
       s.textContent += " · ✖ " + imp.failed.length + " não puderam ser colocados";
     }
+    if (imp.tracksOk === false) {
+      s.className = "summary fail";
+      s.textContent += " · O Premiere não deixou criar as trilhas que faltavam: adicione trilhas " +
+        "vazias à sequência (botão direito no cabeçalho das trilhas › Adicionar trilhas) e " +
+        "sincronize de novo.";
+    }
     renderList(res);
     $("clipList").classList.toggle("hidden", !bad.length);
     $("lnkList").textContent = bad.length ? "esconder lista" : "mostrar lista";

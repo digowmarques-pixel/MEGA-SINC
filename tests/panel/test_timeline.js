@@ -64,7 +64,15 @@ for (let i = 0; i < 4; i++) seq.audioTracksArr.push(makeTrack("A", seq));
 const sequences = [seq];
 seq.sequenceID = "s1";
 seq.getSettings = () => ({ videoFrameRate: { seconds: 1 / 25 } });
-seq.clone = () => { seq.cloned = true; sequences.push({ sequenceID: "s2", name: seq.name + " Copy" }); return true; };
+seq.clone = () => {
+  seq.cloned = (seq.cloned || 0) + 1;
+  const c = { sequenceID: "s" + (sequences.length + 1), name: "Cópia de " + seq.name,
+              videoTracksArr: [makeTrack("V", null)], audioTracksArr: [makeTrack("A", null)] };
+  c.projectItem = { moveBin(b) { c.bin = b.name; } };
+  sequences.push(c);
+  app.project.activeSequence = c;           // no Premiere do usuário a cópia fica ativa
+  return true;
+};
 seq.markers = { list: [], createMarker(t) { const m = { t, setColorByIndex() {} }; this.list.push(m); return m; } };
 // usuário jogou tudo em V1/A1, em ordem qualquer
 let t = 0;
@@ -73,19 +81,21 @@ for (const pi of projectItems.slice().reverse()) {
   t += 70;
 }
 collisions = 0;
-const root = { type: 3, name: "root", children: collection(projectItems) };
+const rootKids = projectItems.slice();
+const root = { type: 3, name: "root", children: collection(rootKids),
+  createBin(n) { const b = { type: 2, name: n, children: collection([]) }; rootKids.push(b); return b; } };
 seq.projectItem = { getBin: () => root };
 const app = {
   version: "25.1", enableQE() {},
   project: { name: "Job", rootItem: root, activeSequence: seq, sequences: collection(sequences),
-    openSequence(id) { this.opened = id; },
+    openSequence(id) { this.opened = id; this.activeSequence = sequences.find((x) => x.sequenceID === id) || this.activeSequence; },
     createNewSequenceFromClips(name, its) {
       const nested = { setMulticam(v) { this.mc = v; } };
       const ns = { sequenceID: "s3", name, nestedOf: its[0], videoTracks: collection([{ clips: collection([nested]) }]) };
       sequences.push(ns); this.multicam = ns; return ns;
     } },
 };
-const qe = { project: { getActiveSequence: () => ({
+const qe = { project: { getActiveSequence: () => { const seq = app.project.activeSequence; return {
   addTracks(nv, av, na) {
     for (let i = 0; i < nv; i++) seq.videoTracksArr.push(makeTrack("V", seq));
     for (let i = 0; i < na; i++) seq.audioTracksArr.push(makeTrack("A", seq));
@@ -104,7 +114,7 @@ const qe = { project: { getActiveSequence: () => ({
     it.end = { seconds: x }; it.dur = x - it.start.seconds;
     tr.items.push(b);
   } }; },
-}) } };
+}; } } };
 const ctx = vm.createContext({ app, qe });
 vm.runInContext(fs.readFileSync(__dirname + "/../../premiere-panel/jsx/host.jsx", "utf8"), ctx);
 
@@ -162,6 +172,11 @@ Engine.runSync({ command: ["python3", "-m", "megasinc"], files: read.items.map((
   for (const it of seq.audioTracksArr[8].items) assert(!it.disabled, "gravador ativo");
   assert.strictEqual(r.backupId, "s2", "cópia identificada");
   assert(/\(original\)$/.test(sequences[1].name), "cópia renomeada (original)");
+  assert.strictEqual(sequences[1].bin, "Mega Sinc – originais", "cópia guardada na bin própria");
+  assert.strictEqual(app.project.activeSequence, seq, "a sequência sincronizada voltou a ser a ativa");
+  // rodar de novo com cópia: reaproveita a mesma "(original)", não cria outra
+  const again = JSON.parse(vm.runInContext(`MegaSinc.applyTimeline(${q}, true)`, ctx));
+  assert(again.ok && again.backupId === "s2" && seq.cloned === 1, "não acumula cópias");
 
   // ---- ajustes ao vivo: reaplica com ordem invertida, cores, áudio da câmera apagado e
   //      áudio do gravador cortado ao vídeo

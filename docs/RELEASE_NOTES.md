@@ -1,4 +1,4 @@
-## Mega Sinc 1.6.0
+## Mega Sinc 1.6.1
 
 Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 
@@ -7,13 +7,18 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 |---|---|
 | `MegaSinc-macOS-arm64.dmg` | Mac M1, M2, M3, M4 |
 | `MegaSinc-macOS-x86_64.dmg` | Mac Intel |
-| `MegaSinc-Setup-1.6.0.exe` | Windows (instalador) |
+| `MegaSinc-Setup-1.6.1.exe` | Windows (instalador) |
 | `MegaSinc-Windows-x64-portable.zip` | Windows (sem instalar) |
-| `MegaSinc-Premiere-Panel-1.6.0.zip` | Painel do Premiere (instalação manual) |
+| `MegaSinc-Premiere-Panel-1.6.1.zip` | Painel do Premiere (instalação manual) |
 
 ### Primeira abertura
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
+
+### Correções da 1.6.1
+- Painel: no Premiere a cópia de segurança da sequência ficava ativa e as trilhas novas eram criadas nela (erro "fora da trilha esperada"); agora a sequência sincronizada volta a ser a ativa antes de mexer nas trilhas
+- Uma única cópia "(original)" por sequência, guardada na bin "Mega Sinc – originais" (não acumula "Cópia de Cópia de…")
+- Segunda tentativa de criar trilhas e orientação no relatório se o Premiere não permitir
 
 ### Novidades da 1.6 (painel do Premiere)
 - **Visual compacto**: um botão grande SINCRONIZAR; relatório depois da sincronia; configurações na engrenagem
