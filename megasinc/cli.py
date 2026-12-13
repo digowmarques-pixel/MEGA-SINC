@@ -7,6 +7,7 @@ Exemplos:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import threading
 from pathlib import Path
@@ -42,6 +43,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("info", help="mostra onde está o FFmpeg")
     s = sub.add_parser("sync", help="sincroniza arquivos e exporta")
     s.add_argument("inputs", nargs="*", help="arquivos ou pastas")
+    s.add_argument("--list", metavar="ARQ.txt",
+                   help="arquivo de texto com um caminho de mídia por linha")
+    s.add_argument("--machine", action="store_true",
+                   help="saída para integração (painel do Premiere): uma linha JSON por "
+                        "evento no stdout (progress, log, result)")
     s.add_argument("--track", "-t", nargs="+", action="append", metavar=("NOME", "ARQUIVO"),
                    help="define uma faixa manualmente: --track 'Cam A' a.mov b.mov")
     s.add_argument("--group", choices=list(GROUP_MODES), default="auto",
@@ -79,10 +85,28 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _emit(obj: dict) -> None:
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
 def run_sync(args) -> int:
+    machine = bool(getattr(args, "machine", False))
+    # no modo máquina o stdout é só JSON; mensagens humanas vão para o stderr
+    say = (lambda *a: print(*a, file=sys.stderr)) if machine else print
+    if machine:
+        progress_cb = lambda f, m: _emit({"type": "progress", "f": round(f, 4), "msg": m})
+        log_cb = lambda m: _emit({"type": "log", "msg": m})
+    else:
+        progress_cb = _progress_printer()
+        log_cb = lambda m: print("\n" + m, file=sys.stderr)
     project = Project()
-    if args.inputs:
-        project.add_paths(args.inputs, args.group)
+    inputs = list(args.inputs or [])
+    if getattr(args, "list", None):
+        with open(args.list, encoding="utf-8-sig") as f:
+            inputs += [ln.strip() for ln in f if ln.strip()]
+    if inputs:
+        project.add_paths(inputs, args.group)
     for spec in args.track or []:
         name, files = spec[0], spec[1:]
         tr = project.track(name) or project.add_track(name)
@@ -90,6 +114,8 @@ def run_sync(args) -> int:
             project.move_clip(c, tr.name)
     project.remove_empty_tracks()
     if not project.all_clips():
+        if machine:
+            _emit({"type": "error", "msg": "Nenhum arquivo de mídia encontrado."})
         print("Nenhum arquivo de mídia encontrado.", file=sys.stderr)
         return 2
     if args.reference:
@@ -106,15 +132,14 @@ def run_sync(args) -> int:
             print(f"--channel inválido: {spec}", file=sys.stderr)
             return 2
         tr.audio_channel = int(n)
-    print("Faixas:")
+    say("Faixas:")
     for t in project.tracks:
-        print(f"  {t.name}: {len(t.clips)} arquivo(s)")
+        say(f"  {t.name}: {len(t.clips)} arquivo(s)")
     opts = SyncOptions(min_score=args.min_score, compare_same_track=args.same_track,
                        timeline_clock=args.clock, method=args.method,
                        use_clock=not args.no_clock)
     cancel = threading.Event()
-    eng = SyncEngine(project, opts, progress=_progress_printer(),
-                     log=lambda m: print("\n" + m, file=sys.stderr), cancel=cancel)
+    eng = SyncEngine(project, opts, progress=progress_cb, log=log_cb, cancel=cancel)
     try:
         rep = eng.run()
     except KeyboardInterrupt:
@@ -123,10 +148,15 @@ def run_sync(args) -> int:
         return 130
     except Cancelled:
         return 130
+    except Exception as e:  # noqa: BLE001
+        if machine:
+            _emit({"type": "error", "msg": str(e)})
+            return 1
+        raise
     sys.stderr.write("\n")
 
     fps = parse_fps_string(args.fps) if args.fps else None
-    print(f"\n{'Faixa':<18} {'Arquivo':<32} {'Posição (s)':>12} {'Conf.':>6} {'Drift':>9}  Status")
+    say(f"\n{'Faixa':<18} {'Arquivo':<32} {'Posição (s)':>12} {'Conf.':>6} {'Drift':>9}  Status")
     synced = [c for c in project.all_clips() if c.is_synced]
     base = min((c.placement() for c in synced), default=0.0)
     for t in project.tracks:
@@ -134,35 +164,35 @@ def run_sync(args) -> int:
             pos = f"{c.placement() - base:12.4f}" if c.is_synced else f"{'—':>12}"
             drift = f"{c.drift * 1e6:+7.1f}ppm" if c.drift_reliable and c.drift else f"{'':>9}"
             conf = f"{c.confidence:6.1f}" if c.status == Status.SYNCED else f"{'':>6}"
-            print(f"{t.name[:18]:<18} {c.name[:32]:<32} {pos} {conf} {drift}  {c.status}"
-                  + (f" ({c.message})" if c.message else ""))
+            say(f"{t.name[:18]:<18} {c.name[:32]:<32} {pos} {conf} {drift}  {c.status}"
+                + (f" ({c.message})" if c.message else ""))
     for w in rep.warnings:
-        print("Aviso:", w)
+        say("Aviso:", w)
 
     corrected = {}
     if args.drift_fix:
-        corrected = export_drift_corrected(project, args.drift_fix, progress=_progress_printer(),
-                                           log=lambda m: print("\n" + m, file=sys.stderr))
+        corrected = export_drift_corrected(project, args.drift_fix, progress=progress_cb,
+                                           log=log_cb)
         sys.stderr.write("\n")
     tl = build_timeline(project, fps, args.name, corrected, args.include_unsynced)
     if args.fcpxml:
         export_fcpxml(tl, args.fcpxml, version=args.fcpxml_version,
                       mute_camera_audio=args.mute_camera_audio)
-        print(f"FCPXML: {args.fcpxml}")
+        say(f"FCPXML: {args.fcpxml}")
     if args.xml:
         export_xmeml(tl, args.xml, mute_camera_audio=args.mute_camera_audio)
-        print(f"XML (Premiere/FCP7): {args.xml}")
+        say(f"XML (Premiere/FCP7): {args.xml}")
     if args.multicam:
         ref = project.reference_track()
         export_fcpxml_multicam(tl, args.multicam, version=args.fcpxml_version,
                                audio_track=ref.name if ref and not ref.has_video else None)
-        print(f"Multicâmera (FCPXML): {args.multicam}")
+        say(f"Multicâmera (FCPXML): {args.multicam}")
     if args.csv:
         export_csv(project, args.csv, tl.fps)
-        print(f"CSV: {args.csv}")
+        say(f"CSV: {args.csv}")
     if args.json:
         export_json(project, args.json, tl.fps)
-        print(f"JSON: {args.json}")
+        say(f"JSON: {args.json}")
     if args.replace_audio:
         ref = args.master or (project.reference_track().name if project.reference_track() else None)
         if ref:
@@ -171,6 +201,15 @@ def run_sync(args) -> int:
                                           log=lambda m: print("\n" + m, file=sys.stderr))
             sys.stderr.write("\n")
             print(f"{len(files)} vídeo(s) exportado(s) em {Path(args.replace_audio)}")
+    if machine:
+        _emit({"type": "result", "synced": rep.synced, "total": len(project.all_clips()),
+               "unsynced": rep.unsynced, "errors": rep.errors, "warnings": rep.warnings,
+               "xml": args.xml, "fps": str(tl.fps), "clips": [
+                   {"path": c.path, "name": c.name, "track": t.name, "status": c.status,
+                    "message": c.message, "synced": c.is_synced, "estimated": c.estimated,
+                    "position": round(c.placement() - base, 6) if c.is_synced else None,
+                    "confidence": round(c.confidence, 1)}
+                   for t in project.tracks for c in t.clips]})
     return 0 if rep.synced > 0 else 1
 
 
