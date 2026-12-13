@@ -348,11 +348,28 @@ MegaSinc.applyTimeline = function (planJson, keepBackup) {
                 }
             }
         }
+        /* 4a) canais das câmeras: plan.cameraChannels = N mantém só os N primeiros
+           canais de cada câmera (0 = todos). As trilhas que sobram vazias somem no passo 5. */
+        var nch = plan.cameraChannels || 0, chRemoved = 0;
+        if (nch > 0 && camMode !== "deleted" && plan.camBlocks) {
+            for (var b = 0; b < plan.camBlocks.length; b++) {
+                var blk = plan.camBlocks[b];
+                for (var tk = blk.start + nch; tk < blk.start + blk.size && tk < seq.audioTracks.numTracks; tk++) {
+                    var cc = seq.audioTracks[tk].clips;
+                    for (var jj = cc.numItems - 1; jj >= 0; jj--) {
+                        try { cc[jj].remove(false, false); chRemoved++; } catch (e9) {}
+                    }
+                }
+            }
+        }
         /* 4b) cortar o áudio dos gravadores onde não há vídeo (experimental) */
         var trimmed = null;
         if (plan.trimAudio) { trimmed = MegaSinc._trimToVideo(seq, plan); }
         /* 5) remover trilhas vazias (câmeras sobem para V1, V2...) */
-        var compacted = false;
+        var compacted = false, emptyA = [];
+        for (i = 0; i < seq.audioTracks.numTracks; i++) {
+            emptyA.push(seq.audioTracks[i].clips.numItems === 0);
+        }
         try {
             MegaSinc._activate(seq);
             app.enableQE();
@@ -366,8 +383,11 @@ MegaSinc.applyTimeline = function (planJson, keepBackup) {
         for (i = 0; i < vn.length && i < seq.videoTracks.numTracks; i++) {
             try { seq.videoTracks[i].name = vn[i]; } catch (e3) {}
         }
-        for (i = 0; i < an.length && i < seq.audioTracks.numTracks; i++) {
-            try { if (an[i]) { seq.audioTracks[i].name = an[i]; } } catch (e8) {}
+        var dst = 0;               // índice depois de remover as trilhas de áudio vazias
+        for (i = 0; i < emptyA.length; i++) {
+            if (compacted && emptyA[i]) { continue; }
+            try { if (an[i] && dst < seq.audioTracks.numTracks) { seq.audioTracks[dst].name = an[i]; } } catch (e8) {}
+            dst++;
         }
         if (unsynced && plan.unsyncedAt > 0) {
             try {
@@ -380,7 +400,7 @@ MegaSinc.applyTimeline = function (planJson, keepBackup) {
         return MegaSinc.ok({ sequence: seq.name, sequenceId: seq.sequenceID, placed: placed,
                              failed: failed, backup: backup, backupId: backupId,
                              tracksOk: tracksOk, mismatches: mismatches, compacted: compacted,
-                             trimmed: trimmed });
+                             trimmed: trimmed, channelsRemoved: chRemoved });
     } catch (e) { return MegaSinc.fail(e); }
 };
 

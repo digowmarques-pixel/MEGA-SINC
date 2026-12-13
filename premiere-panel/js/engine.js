@@ -11,6 +11,10 @@
   var path = nodeRequire("path");
   var childProcess = nodeRequire("child_process");
 
+  var VERSION = "1.7.0";                 // igual ao ExtensionBundleVersion do manifest
+  var RELEASES_API = "https://api.github.com/repos/digowmarques-pixel/MEGA-SINC/releases/latest";
+  var RELEASES_PAGE = "https://github.com/digowmarques-pixel/MEGA-SINC/releases/latest";
+
   var IS_WIN = process.platform === "win32";
   var IS_MAC = process.platform === "darwin";
 
@@ -293,6 +297,8 @@
     plan.videoTracks = camStart.length ? camStart[camStart.length - 1] + 1 : 0;
     plan.audioTracks = a;
     plan.camAudioTracks = camAudio;
+    plan.camBlocks = camStart.map(function (st, i) { return { start: st, size: camBlocks[i] }; });
+    plan.cameraChannels = opts.cameraChannels || 0;   // 0 = todos os canais
     plan.videoNames = cam.map(label);              // depois de remover as trilhas vazias
     plan.devices = cam.concat(rec).filter(function (k) { return /#0$/.test(k); })
       .map(function (k) {
@@ -311,15 +317,73 @@
         if (c !== undefined && c !== null) { plan.colors[r.nodeId] = c; }
       });
     }
+    // todas as trilhas do bloco ganham nome ("CAM 01", "CAM 01 · 2"...), para não
+    // sobrar nome antigo quando o plano é reaplicado com outra arrumação
     plan.audioTrackNames = [];
-    cam.forEach(function (k, i) { plan.audioTrackNames[camStart[i]] = label(k); });
-    rec.forEach(function (k, i) { plan.audioTrackNames[recStart[i]] = label(k); });
+    function nameBlock(k, start, size) {
+      for (var c = 0; c < size; c++) { plan.audioTrackNames[start + c] = label(k) + (c ? " · " + (c + 1) : ""); }
+    }
+    cam.forEach(function (k, i) { nameBlock(k, camStart[i], camBlocks[i]); });
+    rec.forEach(function (k, i) { nameBlock(k, recStart[i], recBlocks[i]); });
     return plan;
+  }
+
+  /* "1.10.0" > "1.9.2"; aceita "v1.7.0". Retorna -1, 0 ou 1. */
+  function compareVersions(a, b) {
+    var pa = String(a).replace(/^v/i, "").split("."), pb = String(b).replace(/^v/i, "").split(".");
+    for (var i = 0; i < Math.max(pa.length, pb.length); i++) {
+      var x = parseInt(pa[i] || "0", 10) || 0, y = parseInt(pb[i] || "0", 10) || 0;
+      if (x !== y) { return x > y ? 1 : -1; }
+    }
+    return 0;
+  }
+
+  /* Procura versão nova no GitHub. Resolve {latest, url, newer, notes}; rejeita sem rede. */
+  function checkUpdate(current, apiUrl) {
+    current = current || VERSION;
+    apiUrl = apiUrl || RELEASES_API;
+    var mod = nodeRequire(/^http:/.test(apiUrl) ? "http" : "https");
+    return new Promise(function (resolve, reject) {
+      var req = mod.get(apiUrl, {
+        headers: { "User-Agent": "MegaSinc-Panel", "Accept": "application/vnd.github+json" },
+        timeout: 8000
+      }, function (res) {
+        var body = "";
+        res.setEncoding("utf8");
+        res.on("data", function (c) { body += c; });
+        res.on("end", function () {
+          if (res.statusCode !== 200) { reject(new Error("GitHub respondeu " + res.statusCode)); return; }
+          try {
+            var j = JSON.parse(body), latest = String(j.tag_name || "").replace(/^v/i, "");
+            if (!latest) { throw new Error("sem versão"); }
+            resolve({ latest: latest, url: j.html_url || RELEASES_PAGE,
+                      newer: compareVersions(latest, current) > 0,
+                      notes: String(j.body || "") });
+          } catch (e) { reject(e); }
+        });
+      });
+      req.on("timeout", function () { req.destroy(new Error("tempo esgotado")); });
+      req.on("error", reject);
+    });
+  }
+
+  /* Abre um link no navegador padrão. */
+  function openUrl(url) {
+    if (typeof window !== "undefined" && window.cep && window.cep.util &&
+        window.cep.util.openURLInDefaultBrowser) {
+      window.cep.util.openURLInDefaultBrowser(url);
+      return;
+    }
+    if (IS_MAC) { childProcess.spawn("open", [url], { detached: true }); }
+    else if (IS_WIN) { childProcess.spawn("cmd", ["/c", "start", "", url], { detached: true, windowsHide: true }); }
+    else { childProcess.spawn("xdg-open", [url], { detached: true }); }
   }
 
   var api = { findEngine: findEngine, runSync: runSync, openInApp: openInApp,
               candidates: candidates, buildTimelinePlan: buildTimelinePlan,
-              runMachine: runMachine, runPrepare: runPrepare, cacheInfo: cacheInfo };
+              runMachine: runMachine, runPrepare: runPrepare, cacheInfo: cacheInfo,
+              VERSION: VERSION, RELEASES_PAGE: RELEASES_PAGE, compareVersions: compareVersions,
+              checkUpdate: checkUpdate, openUrl: openUrl };
   if (typeof module !== "undefined" && module.exports) { module.exports = api; }
   if (typeof window !== "undefined") { window.MegaSincEngine = api; }
   else { root.MegaSincEngine = api; }

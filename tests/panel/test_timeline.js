@@ -198,6 +198,21 @@ Engine.runSync({ command: ["python3", "-m", "megasinc"], files: read.items.map((
   assert(r2.trimmed >= 2, "pedaços sem vídeo removidos: " + r2.trimmed);
   const camStart = Math.min(...seq.videoTracksArr.flatMap((tr) => tr.items).filter((it) => !/OUTRO/.test(it.projectItem.name)).map((it) => it.start.seconds));
   assert(recPieces.every((it) => it.start.seconds >= camStart - 0.05), "gravador começa junto com o vídeo");
+  // ---- só os canais 1 e 2 das câmeras: CAMA em A1–A2, CAMB em A3–A4, gravador em A5,
+  //      com os nomes das trilhas acompanhando a compactação
+  const plan3 = Engine.buildTimelinePlan(res, read.items, null, { cameraChannels: 2 });
+  assert.strictEqual(plan3.cameraChannels, 2);
+  const r3 = JSON.parse(vm.runInContext(`MegaSinc.applyTimeline(${JSON.stringify(JSON.stringify(plan3))}, false)`, ctx));
+  assert(r3.ok, r3.error);
+  assert(r3.channelsRemoved >= 4, "canais 3 e 4 removidos: " + r3.channelsRemoved);
+  assert.deepStrictEqual(audioOf("CAMA_0001.mov"), [0, 1], "CAMA só em A1–A2");
+  assert.deepStrictEqual(audioOf("CAMB_0001.mov"), [2, 3], "CAMB só em A3–A4");
+  assert.deepStrictEqual(audioOf("REC_0001.wav"), [4], "gravador sobe para A5");
+  assert.deepStrictEqual(seq.audioTracksArr.map((t) => t.name),
+    ["CAMA", "CAMA · 2", "CAMB", "CAMB · 2", "REC", "OUTRO"], "nomes das trilhas");
+  assert.strictEqual(seq.audioTracksArr.length, 6, "A1–A4 câmeras, A5 gravador, A6 não sincronizado");
+  assert.strictEqual(collisions, 0);
+  console.log("ok: só canais 1–2 das câmeras (A1–A2, A3–A4, gravador em A5)");
   // ---- Original / Sincronizada e multicâmera
   assert(JSON.parse(vm.runInContext('MegaSinc.openSequenceById("s2")', ctx)).ok && app.project.opened === "s2");
   const mc = JSON.parse(vm.runInContext('MegaSinc.createMulticam("s1", "Carnatal multicam")', ctx));

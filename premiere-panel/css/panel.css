@@ -113,3 +113,11 @@ input[type=text]:focus, select:focus { outline: none; border-color: var(--yellow
 .rowline span:first-child { color: var(--dim); min-width: 84px; }
 .engine { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
 .engine.missing { color: var(--red); white-space: normal; }
+
+/* aviso de versão nova */
+.updatebar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: #2a2205;
+  border-bottom: 1px solid var(--yellow); font-size: 12px; }
+.updatebar b { color: var(--yellow); }
+.updatebar #btnUpdate { margin-left: auto; background: var(--yellow); color: #111; border: none;
+  font-weight: 700; }
+.updatebar #btnUpdClose { margin-left: 0; font-size: 13px; }

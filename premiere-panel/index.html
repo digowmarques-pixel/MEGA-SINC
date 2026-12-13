@@ -15,6 +15,12 @@
     <button id="btnSettings" class="icon" title="Configurações">⚙</button>
   </header>
 
+  <div id="updateBar" class="updatebar hidden">
+    <span>Saiu a versão <b id="updVer"></b></span>
+    <button id="btnUpdate" class="small">Baixar</button>
+    <button id="btnUpdClose" class="icon" title="Lembrar na próxima versão">✕</button>
+  </div>
+
   <!-- ====================================================== tela principal -->
   <section id="viewMain" class="view">
     <button id="btnSync" class="bigsync" disabled>
@@ -51,6 +57,13 @@
             <option value="kept">Mantido</option>
             <option value="muted">Mudo</option>
             <option value="deleted">Apagado</option>
+          </select>
+        </label>
+        <label class="field">Canais das câmeras
+          <select id="camChannels">
+            <option value="0">Todos</option>
+            <option value="2">Só 1 e 2</option>
+            <option value="1">Só o 1</option>
           </select>
         </label>
         <label class="field">Áudio dos gravadores
@@ -110,6 +123,8 @@ a descartar falsos encontros e ordenar blocos sem áudio em comum."><input id="c
         <button id="btnClearCache" class="secondary small">Limpar</button></div>
       <div class="rowline"><span>Motor</span><span id="engineStatus" class="engine">…</span>
         <button id="btnLocate" class="secondary small">Localizar…</button></div>
+      <div class="rowline"><span>Versão</span><span id="verStatus" class="engine">…</span>
+        <button id="btnCheckUpdate" class="secondary small">Procurar</button></div>
     </div>
     <button id="btnSettingsDone" class="primary">Voltar</button>
   </section>

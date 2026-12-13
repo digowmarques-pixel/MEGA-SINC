@@ -168,6 +168,7 @@
     var plan = Engine.buildTimelinePlan(result, items, null, state.opts);
     plan.cameraAudio = $("camAudio").value;
     plan.trimAudio = $("trimAudio").value === "1";
+    plan.cameraChannels = +$("camChannels").value || 0;
     return plan;
   }
 
@@ -309,11 +310,17 @@
 
   function trackLabel(d) {
     var deleted = $("camAudio").value === "deleted";
-    var a0 = d.atrack - (deleted && !d.video ? state.plan.camAudioTracks : 0);
-    var aud = "A" + (a0 + 1) + (d.ach > 1 ? "–A" + (a0 + d.ach) : "");
+    var nch = +$("camChannels").value || 0;
+    var kept = function (size) { return deleted ? 0 : (nch ? Math.min(nch, size) : size); };
+    // posição depois de o Premiere remover as trilhas que ficaram vazias
+    var a0 = 0;
+    (state.plan.camBlocks || []).forEach(function (b) { if (b.start < d.atrack) { a0 += kept(b.size); } });
+    if (!d.video) { a0 += d.atrack - state.plan.camAudioTracks; }
+    var n = d.video ? kept(d.ach) : d.ach;
+    var aud = "A" + (a0 + 1) + (n > 1 ? "–A" + (a0 + n) : "");
     if (d.video) {
       var vi = state.plan.devices.filter(function (x) { return x.video; }).indexOf(d);
-      return "V" + (vi + 1) + (deleted ? "" : " + " + aud);
+      return "V" + (vi + 1) + (n ? " + " + aud : "");
     }
     return aud;
   }
@@ -362,6 +369,7 @@
     $("liveStatus").textContent = "atualizando…";
     store.set("camAudio", $("camAudio").value);
     store.set("gaps", $("gaps").value);
+    store.set("camChannels", $("camChannels").value);
     state.plan = planFor(state.result, state.resultItems);
     var open = state.syncedId ? host("MegaSinc.openSequenceById(" + q(state.syncedId) + ")") : Promise.resolve();
     open.then(function () {
@@ -435,6 +443,48 @@
     }, function (e) { $("cacheSize").textContent = "✖ " + e.message; });
   }
 
+  /* ------------------------------------------------- aviso de versão nova */
+  var UPDATE_EVERY = 6 * 3600 * 1000;          // consulta o GitHub no máximo a cada 6 h
+  function showUpdate(info, manual) {
+    var vs = $("verStatus");
+    if (info.newer) {
+      vs.className = "engine";
+      vs.textContent = Engine.VERSION + " → " + info.latest + " disponível";
+      var dismissed = store.get("updDismissed", "") === info.latest;
+      $("updVer").textContent = info.latest;
+      $("updateBar").classList.toggle("hidden", dismissed && !manual);
+      $("btnUpdate").onclick = function () { Engine.openUrl(info.url); };
+      $("btnUpdClose").onclick = function () {
+        store.set("updDismissed", info.latest);
+        $("updateBar").classList.add("hidden");
+      };
+    } else {
+      vs.className = "engine";
+      vs.textContent = Engine.VERSION + " (a mais recente)";
+      $("updateBar").classList.add("hidden");
+    }
+  }
+  function checkForUpdate(manual) {
+    var vs = $("verStatus");
+    var cached = null;
+    try { cached = JSON.parse(store.get("updInfo", "null")); } catch (e) { cached = null; }
+    var fresh = cached && Date.now() - (+store.get("updAt", "0")) < UPDATE_EVERY;
+    if (cached && cached.latest) {             // recalcula: o painel pode ter sido atualizado
+      cached.newer = Engine.compareVersions(cached.latest, Engine.VERSION) > 0;
+    }
+    if (fresh && !manual) { showUpdate(cached, false); return; }
+    vs.textContent = Engine.VERSION + " — procurando…";
+    Engine.checkUpdate(Engine.VERSION).then(function (info) {
+      store.set("updInfo", JSON.stringify({ latest: info.latest, url: info.url }));
+      store.set("updAt", String(Date.now()));
+      showUpdate(info, manual);
+    }, function () {
+      if (cached && cached.latest && !manual) { showUpdate(cached, false); return; }
+      vs.className = manual ? "engine missing" : "engine";
+      vs.textContent = Engine.VERSION + (manual ? " — ✖ sem conexão com o GitHub" : "");
+    });
+  }
+
   /* ------------------------------------------------------------- início */
   document.addEventListener("DOMContentLoaded", function () {
     var d = new Date();
@@ -442,6 +492,7 @@
       String(d.getHours()).padStart(2, "0") + "h" + String(d.getMinutes()).padStart(2, "0");
     $("camAudio").value = store.get("camAudio", "kept");
     $("gaps").value = store.get("gaps", "closed");
+    $("camChannels").value = store.get("camChannels", "0");
     setMode(store.get("mode", "timeline"));
     refreshEngine();
     $("tabTimeline").addEventListener("click", function () { setMode("timeline"); show("viewMain"); });
@@ -452,6 +503,9 @@
     $("btnSettingsDone").addEventListener("click", closeSettings);
     $("btnClearCache").addEventListener("click", clearCache);
     $("btnLocate").addEventListener("click", locateEngine);
+    $("btnCheckUpdate").addEventListener("click", function () { checkForUpdate(true); });
+    $("verStatus").textContent = Engine.VERSION;
+    setTimeout(function () { checkForUpdate(false); }, 1500);
     $("btnDone").addEventListener("click", function () { show("viewMain"); });
     $("lnkList").addEventListener("click", function (e) {
       e.preventDefault();
@@ -461,6 +515,7 @@
     $("camAudio").addEventListener("change", reapply);
     $("trimAudio").addEventListener("change", reapply);
     $("gaps").addEventListener("change", reapply);
+    $("camChannels").addEventListener("change", reapply);
     $("btnShowSynced").addEventListener("click", function () { showSequence(false); });
     $("btnShowOriginal").addEventListener("click", function () { showSequence(true); });
     $("btnMulticam").addEventListener("click", createMulticam);

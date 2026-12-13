@@ -1,4 +1,4 @@
-## Mega Sinc 1.6.2
+## Mega Sinc 1.7.0
 
 Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 
@@ -7,13 +7,18 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 |---|---|
 | `MegaSinc-macOS-arm64.dmg` | Mac M1, M2, M3, M4 |
 | `MegaSinc-macOS-x86_64.dmg` | Mac Intel |
-| `MegaSinc-Setup-1.6.2.exe` | Windows (instalador) |
+| `MegaSinc-Setup-1.7.0.exe` | Windows (instalador) |
 | `MegaSinc-Windows-x64-portable.zip` | Windows (sem instalar) |
-| `MegaSinc-Premiere-Panel-1.6.2.zip` | Painel do Premiere (instalação manual) |
+| `MegaSinc-Premiere-Panel-1.7.0.zip` | Painel do Premiere (instalação manual) |
 
 ### Primeira abertura
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
+
+### Novidades da 1.7.0
+- Painel: **aviso de versão nova**. Quando sair uma atualização, aparece uma faixa amarela no topo com o botão **Baixar**; em ⚙ Configurações → Versão dá para procurar na hora. O ✕ esconde o aviso até a próxima versão.
+- Painel: novo ajuste **Canais das câmeras** no relatório: **Todos**, **Só 1 e 2** ou **Só o 1**. As trilhas dos outros canais somem e a timeline fica mais limpa (ex.: duas câmeras em A1–A4 em vez de A1–A8). Ajustável ao vivo e lembrado para as próximas vezes.
+- Painel: todas as trilhas de áudio ganham nome (CAM 01, CAM 01 · 2…) e os nomes acompanham a remoção de trilhas vazias (antes podiam ficar trocados com o áudio das câmeras apagado).
 
 ### Novidades da 1.6.2
 - Painel: novo ajuste **Espaços vazios** no relatório. Em **Fechados** (padrão), cada grupo de clipes que gravou junto é encostado no anterior com 2 s de respiro, sem mudar a sincronia dentro do grupo; acaba aquela sequência espalhada por 30 min com buracos. **Tempo real** mantém as posições pelo horário real da gravação. Dá para trocar ao vivo depois de sincronizar.

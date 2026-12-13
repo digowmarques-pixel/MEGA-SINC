@@ -283,7 +283,8 @@ def test_premiere_panel_node(media):
     """Painel do Premiere: script ExtendScript (Premiere simulado) e ponte com o motor real."""
     import subprocess
     root = Path(__file__).resolve().parent.parent
-    for script in ("tests/panel/test_host.js", "tests/panel/test_gaps.js"):
+    for script in ("tests/panel/test_host.js", "tests/panel/test_gaps.js",
+                   "tests/panel/test_update.js"):
         r = subprocess.run(["node", script], cwd=root, capture_output=True, text=True)
         assert r.returncode == 0, script + "\n" + r.stdout + r.stderr
     for script in ("tests/panel/test_engine.js", "tests/panel/test_timeline.js"):
