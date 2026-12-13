@@ -1,4 +1,4 @@
-## Mega Sinc 1.3.0
+## Mega Sinc 1.4.0
 
 Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 
@@ -7,13 +7,17 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 |---|---|
 | `MegaSinc-macOS-arm64.dmg` | Mac M1, M2, M3, M4 |
 | `MegaSinc-macOS-x86_64.dmg` | Mac Intel |
-| `MegaSinc-Setup-1.3.0.exe` | Windows (instalador) |
+| `MegaSinc-Setup-1.4.0.exe` | Windows (instalador) |
 | `MegaSinc-Windows-x64-portable.zip` | Windows (sem instalar) |
-| `MegaSinc-Premiere-Panel-1.3.0.zip` | Painel do Premiere (instalação manual) |
+| `MegaSinc-Premiere-Panel-1.4.0.zip` | Painel do Premiere (instalação manual) |
 
 ### Primeira abertura
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
+
+### Novidades da 1.4
+- **Painel do Premiere — modo Timeline**: jogue todos os clipes numa sequência, clique em Sincronizar e o Mega Sinc reorganiza essa mesma sequência (uma trilha por câmera/gravador, tudo sincronizado, sem duplicar clipes no projeto)
+- Os que não sincronizarem vão para o fim, com ✖ no nome e marcador vermelho; cópia da sequência original guardada antes
 
 ### Novidades da 1.3
 - **Painel do Adobe Premiere Pro**: selecione clipes ou bins no Projeto, clique em Sincronizar e a sequência sincronizada é criada e aberta no Premiere; relatório com falhas em vermelho

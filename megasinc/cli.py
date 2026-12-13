@@ -218,12 +218,21 @@ def run_sync(args) -> int:
             sys.stderr.write("\n")
             print(f"{len(files)} vídeo(s) exportado(s) em {Path(args.replace_audio)}")
     if machine:
+        # organização da timeline (só sincronizados) para o painel montar a sequência
+        tl_sync = build_timeline(project, fps, args.name, corrected, False)
         _emit({"type": "result", "synced": rep.synced, "total": len(project.all_clips()),
                "unsynced": rep.unsynced, "errors": rep.errors, "warnings": rep.warnings,
-               "xml": args.xml, "fps": str(tl.fps), "clips": [
+               "xml": args.xml, "fps": str(tl.fps),
+               "tracks": [{"name": tr.name, "is_video": tr.is_video, "lanes": tr.lanes}
+                          for tr in tl_sync.tracks],
+               "timeline": [{"path": it.clip.path, "track": it.track, "lane": it.lane,
+                             "start": round(it.start, 6), "duration": round(it.duration, 6),
+                             "has_video": bool(it.info.has_video)} for it in tl_sync.items],
+               "clips": [
                    {"path": c.path, "name": c.name, "track": t.name, "status": c.status,
                     "message": c.message, "synced": c.is_synced, "estimated": c.estimated,
                     "position": round(c.placement() - base, 6) if c.is_synced else None,
+                    "duration": round(c.duration, 6), "has_video": bool(c.has_video),
                     "confidence": round(c.confidence, 1)}
                    for t in project.tracks for c in t.clips]})
     return 0 if rep.synced > 0 else 1

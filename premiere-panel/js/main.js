@@ -8,7 +8,8 @@
     set: function (k, v) { try { localStorage.setItem("megasinc." + k, v); } catch (e) { /* ignora */ } }
   };
 
-  var state = { engine: null, items: [], job: null, lastFiles: [] };
+  var state = { engine: null, items: [], job: null, lastFiles: [], mode: "timeline",
+                sequence: "" };
 
   /* ---------------------------------------------------- ponte com o Premiere */
   function host(script) {
@@ -20,7 +21,9 @@
       });
     });
   }
-  function q(s) { return JSON.stringify(String(s)); }
+  function q(s) {
+    return JSON.stringify(String(s)).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  }
 
   /* -------------------------------------------------------------- motor */
   function refreshEngine() {
@@ -52,33 +55,61 @@
 
   /* ---------------------------------------------------------- seleção */
   function readSelection() {
-    return host("MegaSinc.getSelection()").then(function (r) {
+    var call = state.mode === "timeline" ? "MegaSinc.readTimeline()" : "MegaSinc.getSelection()";
+    return host(call).then(function (r) {
       if (!r.ok) { throw new Error(r.error); }
       state.items = r.items;
+      state.sequence = r.sequence || "";
       renderSelection();
       updateButtons();
       return r.items;
     });
   }
 
+  /* Grupo (faixa) de cada clipe: a bin no modo Projeto; no modo timeline, a trilha
+     onde o clipe está — só se as câmeras foram separadas em trilhas diferentes. */
+  function groupOf(it) { return state.mode === "timeline" ? it.track : (it.bin || "(raiz)"); }
+
   function groups(items) {
     var map = {};
-    items.forEach(function (it) { (map[it.bin || "(raiz)"] = map[it.bin || "(raiz)"] || []).push(it); });
+    items.forEach(function (it) { var g = groupOf(it); (map[g] = map[g] || []).push(it); });
     return map;
+  }
+
+  function useGroups(items) {
+    if (state.mode !== "timeline") { return Object.keys(groups(items)).length > 1; }
+    var v = {}, a = {};
+    items.forEach(function (it) { (it.track.charAt(0) === "V" ? v : a)[it.track] = true; });
+    return Object.keys(v).length > 1 || Object.keys(a).length > 1;
   }
 
   function renderSelection() {
     var box = $("selection");
     if (!state.items.length) {
       box.className = "selection empty";
-      box.textContent = "Nenhuma mídia na seleção. Selecione clipes ou bins no painel Projeto.";
+      box.textContent = state.mode === "timeline"
+        ? "Nenhum clipe na sequência aberta. Jogue os clipes na timeline e leia de novo."
+        : "Nenhuma mídia na seleção. Selecione clipes ou bins no painel Projeto.";
       return;
     }
+    var tl = state.mode === "timeline";
+    var split = useGroups(state.items);
     var g = groups(state.items);
+    if (tl && !split) {          // aparelhos pela pasta: mostra as pastas
+      g = {};
+      state.items.forEach(function (it) {
+        var parts = String(it.path).split(/[\\/]/);
+        var folder = parts.length > 1 ? parts[parts.length - 2] : "(pasta)";
+        (g[folder] = g[folder] || []).push(it);
+      });
+    }
     var names = Object.keys(g);
     box.className = "selection";
     box.innerHTML = "<div><b>" + state.items.length + " arquivo(s)</b>" +
-      (names.length > 1 ? " em " + names.length + " bins — cada bin vira uma faixa" : "") + "</div>";
+      (tl ? " na sequência “" + escapeHtml(state.sequence) + "”" : "") +
+      (split ? (tl ? " — cada trilha vira um aparelho" : " em " + names.length +
+        " bins — cada bin vira uma faixa") : (tl ? " — aparelhos detectados pela pasta/nome"
+        : "")) + "</div>";
     names.forEach(function (n) {
       var d = document.createElement("div");
       d.className = "bin";
@@ -117,12 +148,16 @@
     if (!state.engine || state.job) { return; }
     var start = state.items.length ? Promise.resolve(state.items) : readSelection();
     start.then(function (items) {
-      if (!items.length) { throw new Error("Selecione clipes ou bins no painel Projeto."); }
+      if (!items.length) {
+        throw new Error(state.mode === "timeline" ? "A sequência aberta não tem clipes."
+          : "Selecione clipes ou bins no painel Projeto.");
+      }
       saveOptions();
-      var g = groups(items);
-      var byBin = Object.keys(g).length > 1;
+      var byGroup = useGroups(items);
       var files = items.map(function (it) {
-        return byBin ? (it.bin || "Faixa") + "\t" + it.path : it.path;
+        var g = groupOf(it);
+        if (state.mode === "timeline") { g = "Trilha " + g; }
+        return byGroup ? g + "\t" + it.path : it.path;
       });
       state.lastFiles = items.map(function (it) { return it.path; });
       $("resultBox").classList.add("hidden");
@@ -134,13 +169,23 @@
         name: $("seqName").value || "Mega Sinc",
         method: $("method").value,
         muteCameraAudio: $("mute").checked,
-        includeUnsynced: $("unsynced").checked,
+        includeUnsynced: state.mode === "project" && $("unsynced").checked,
         noClock: !$("clock").checked,
         onProgress: setProgress
       });
       updateButtons();
       return state.job.promise;
     }).then(function (res) {
+      if (state.mode === "timeline") {
+        setProgress(1, "Reorganizando a sequência no Premiere…");
+        var plan = Engine.buildTimelinePlan(res, state.items);
+        plan.muteCameraAudio = $("mute").checked;
+        return host("MegaSinc.applyTimeline(" + q(JSON.stringify(plan)) + "," +
+          ($("backup").checked ? "true" : "false") + ")").then(function (r) {
+          if (!r.ok) { throw new Error(r.error); }
+          renderResult(res, r);
+        });
+      }
       setProgress(1, "Criando a sequência no Premiere…");
       return host("MegaSinc.importSequence(" + q(res.xml) + "," + q($("seqName").value || "Mega Sinc") +
         "," + q("Mega Sinc") + ")").then(function (imp) {
@@ -161,14 +206,21 @@
     var bad = res.clips.filter(function (c) { return !c.synced; });
     var est = res.clips.filter(function (c) { return c.synced && c.estimated; });
     var s = $("summary");
+    var where = state.mode === "timeline" ? " — sequência “" + imp.sequence + "” reorganizada"
+      : " na sequência “" + imp.sequence + "”";
     if (bad.length) {
       s.className = "summary fail";
       s.textContent = "✖ " + bad.length + " clipe(s) NÃO sincronizado(s) — " + res.synced + "/" +
-        res.total + " na sequência “" + imp.sequence + "”";
+        res.total + where + (state.mode === "timeline" ? " (os que falharam estão no fim, com ✖)" : "");
     } else {
       s.className = "summary ok";
-      s.textContent = "✔ " + res.synced + "/" + res.total + " clipes sincronizados — sequência “" +
-        imp.sequence + "”" + (est.length ? " (" + est.length + " pelo horário)" : "");
+      s.textContent = "✔ " + res.synced + "/" + res.total + " clipes sincronizados" + where +
+        (est.length ? " (" + est.length + " pelo horário)" : "");
+    }
+    if (imp.backup) { s.textContent += " · cópia guardada: “" + imp.backup + "”"; }
+    if (imp.failed && imp.failed.length) {
+      s.className = "summary fail";
+      s.textContent += " · ✖ " + imp.failed.length + " clipe(s) não puderam ser colocados na timeline";
     }
     var ul = $("clipList");
     ul.innerHTML = "";
@@ -193,7 +245,20 @@
   }
 
   /* ------------------------------------------------------------ opções */
+  function setMode(mode) {
+    state.mode = mode;
+    store.set("mode", mode);
+    document.body.className = "mode-" + mode;
+    $("tabTimeline").classList.toggle("active", mode === "timeline");
+    $("tabProject").classList.toggle("active", mode === "project");
+    $("btnRead").textContent = mode === "timeline" ? "Ler timeline" : "Ler seleção do Projeto";
+    state.items = [];
+    $("selection").className = "selection empty";
+    $("selection").textContent = "Nada lido ainda.";
+  }
+
   function saveOptions() {
+    store.set("backup", $("backup").checked ? "1" : "0");
     store.set("method", $("method").value);
     store.set("mute", $("mute").checked ? "1" : "0");
     store.set("unsynced", $("unsynced").checked ? "1" : "0");
@@ -204,6 +269,7 @@
     $("mute").checked = store.get("mute", "0") === "1";
     $("unsynced").checked = store.get("unsynced", "1") === "1";
     $("clock").checked = store.get("clock", "1") === "1";
+    $("backup").checked = store.get("backup", "1") === "1";
     var d = new Date();
     $("seqName").value = "Mega Sinc " + d.toLocaleDateString("pt-BR") + " " +
       String(d.getHours()).padStart(2, "0") + "h" + String(d.getMinutes()).padStart(2, "0");
@@ -212,7 +278,10 @@
   /* ------------------------------------------------------------- início */
   document.addEventListener("DOMContentLoaded", function () {
     loadOptions();
+    setMode(store.get("mode", "timeline"));
     refreshEngine();
+    $("tabTimeline").addEventListener("click", function () { setMode("timeline"); });
+    $("tabProject").addEventListener("click", function () { setMode("project"); });
     $("btnRead").addEventListener("click", function () {
       readSelection().catch(function (e) { showError(e.message); });
     });

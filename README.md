@@ -64,11 +64,17 @@ Sincronize sem sair do Premiere (2022 ou mais novo, Mac e Windows):
    Windows, o instalador já oferece essa opção). Pela linha de comando:
    `megasinc install-panel`.
 2. Reinicie o Premiere e abra **Janela › Extensões › Mega Sinc**.
-3. No painel **Projeto**, selecione os clipes ou as bins das câmeras e gravadores (se houver
-   uma bin por câmera, cada bin vira uma faixa) e clique em **▶ Sincronizar**.
-4. O painel cria e abre a sequência sincronizada (numa bin "Mega Sinc") e mostra o relatório:
-   clipes que não sincronizaram aparecem em vermelho. **Ajustar no Mega Sinc** abre os mesmos
-   arquivos no app para ajuste manual e conferência com o player.
+3. Escolha o modo:
+   - **Timeline** (padrão): jogue todos os clipes numa sequência — pode ser tudo numa trilha
+     só — deixe-a aberta e clique em **▶ Sincronizar**. O Mega Sinc reorganiza essa mesma
+     sequência: uma trilha por câmera/gravador, tudo sincronizado; os que não sincronizarem
+     vão para o fim com "✖ NÃO SINCRONIZADO" no nome e um marcador vermelho. Antes de mexer,
+     ele guarda uma cópia da sequência original. Se você já separou as câmeras em trilhas,
+     cada trilha vira um aparelho; senão, os aparelhos são detectados pela pasta/nome.
+   - **Painel Projeto**: selecione os clipes ou as bins (uma bin por câmera vira uma faixa)
+     e o painel cria uma sequência nova numa bin "Mega Sinc".
+4. O relatório mostra os clipes que não sincronizaram em vermelho. **Ajustar no Mega Sinc**
+   abre os mesmos arquivos no app para ajuste manual e conferência com o player.
 
 O painel usa o motor do app Mega Sinc instalado no computador (mesmos recursos: áudio,
 timecode, horário das câmeras, drift). Ele é uma extensão CEP em `premiere-panel/`; a

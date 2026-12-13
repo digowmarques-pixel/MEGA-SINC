@@ -83,3 +83,11 @@ footer {
 }
 .engine { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .engine.missing { color: var(--red); white-space: normal; }
+
+.tabs { display: flex; gap: 0; margin: 4px 0 6px; border: 1px solid #333; border-radius: 6px;
+  overflow: hidden; }
+.tab { flex: 1; border: none; border-radius: 0; background: #111; color: var(--dim); padding: 6px; }
+.tab.active { background: var(--yellow); color: #111; font-weight: 700; }
+.tab:hover:not(.active) { color: var(--yellow); }
+body.mode-timeline .projectOnly, body.mode-project .timelineOnly,
+body.mode-timeline #hintProject, body.mode-project #hintTimeline { display: none; }

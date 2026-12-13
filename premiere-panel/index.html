@@ -23,18 +23,27 @@
 
   <main>
     <section class="card">
-      <h2><span class="step">1</span> Selecione a mídia</h2>
-      <p class="hint">No painel <b>Projeto</b>, selecione os clipes ou as bins de todas as câmeras e
-        gravadores.</p>
-      <button id="btnRead" class="secondary">Ler seleção do Projeto</button>
+      <h2><span class="step">1</span> Mídia</h2>
+      <div class="tabs">
+        <button id="tabTimeline" class="tab">Timeline</button>
+        <button id="tabProject" class="tab">Painel Projeto</button>
+      </div>
+      <p id="hintTimeline" class="hint">Jogue todos os clipes numa sequência — pode ser tudo numa
+        trilha só — e deixe-a <b>aberta</b>. O Mega Sinc reorganiza essa mesma sequência: uma
+        trilha por câmera/gravador, tudo sincronizado.</p>
+      <p id="hintProject" class="hint">No painel <b>Projeto</b>, selecione os clipes ou as bins de
+        todas as câmeras e gravadores. O Mega Sinc cria uma sequência nova.</p>
+      <button id="btnRead" class="secondary">Ler timeline</button>
       <div id="selection" class="selection empty">Nada selecionado ainda.</div>
     </section>
 
     <section class="card">
       <h2><span class="step">2</span> Opções</h2>
-      <label class="field">Nome da sequência
+      <label class="field projectOnly">Nome da sequência
         <input id="seqName" type="text">
       </label>
+      <label class="check timelineOnly"><input id="backup" type="checkbox" checked> Guardar uma
+        cópia da sequência original antes de reorganizar</label>
       <label class="field">Sincronizar por
         <select id="method">
           <option value="audio">Áudio</option>
@@ -44,7 +53,7 @@
       </label>
       <label class="check"><input id="mute" type="checkbox"> Silenciar o áudio das câmeras
         (usar só o gravador)</label>
-      <label class="check"><input id="unsynced" type="checkbox" checked> Colocar os não
+      <label class="check projectOnly"><input id="unsynced" type="checkbox" checked> Colocar os não
         sincronizados no fim da sequência</label>
       <label class="check"><input id="clock" type="checkbox" checked> Usar o horário de gravação
         das câmeras</label>

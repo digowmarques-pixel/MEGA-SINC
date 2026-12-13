@@ -127,8 +127,65 @@
     }
   }
 
+  function keyOf(p) { return String(p).replace(/\\/g, "/").toLowerCase(); }
+
+  /*
+   * Modo timeline: transforma o resultado do motor num plano de montagem.
+   *   result  objeto "result" do motor (tracks, timeline, clips)
+   *   items   clipes lidos da sequência: [{path, nodeId, name}]
+   * Câmeras ocupam V1..Vn e A1..An (o áudio vinculado vai para a trilha de mesmo
+   * número); gravadores vêm depois, em A(n+1)... Não sincronizados vão para o fim,
+   * na trilha do seu aparelho, marcados.
+   */
+  function buildTimelinePlan(result, items, gap) {
+    gap = gap === undefined ? 2 : gap;
+    var node = {}, name = {};
+    items.forEach(function (it) { node[keyOf(it.path)] = it.nodeId; name[keyOf(it.path)] = it.name; });
+    var cam = [], rec = [];
+    (result.tracks || []).forEach(function (t) {
+      for (var l = 0; l < t.lanes; l++) { (t.is_video ? cam : rec).push(t.name + "#" + l); }
+    });
+    function laneOf(track, lane, isVideo) {
+      var key = track + "#" + lane, list = isVideo ? cam : rec;
+      var i = list.indexOf(key);
+      if (i < 0) { list.push(key); i = list.length - 1; }
+      return i;
+    }
+    var plan = { items: [], missing: [] };
+    var end = 0;
+    (result.timeline || []).forEach(function (t) {
+      end = Math.max(end, t.start + t.duration);
+      plan.items.push({ path: t.path, nodeId: node[keyOf(t.path)], name: name[keyOf(t.path)] || "",
+                        video: !!t.has_video, lane: laneOf(t.track, t.lane, t.has_video),
+                        time: t.start, duration: t.duration, unsynced: false });
+    });
+    plan.unsyncedAt = end > 0 ? end + gap : 0;
+    var cursor = plan.unsyncedAt;
+    (result.clips || []).forEach(function (c) {
+      if (c.synced) { return; }
+      plan.items.push({ path: c.path, nodeId: node[keyOf(c.path)], name: c.name, video: !!c.has_video,
+                        lane: laneOf(c.track, 0, c.has_video), time: cursor,
+                        duration: c.duration || 1, unsynced: true, message: c.message || c.status });
+      cursor += (c.duration || 1) + gap;
+    });
+    // índices finais das trilhas do Premiere
+    plan.items.forEach(function (it) {
+      if (it.video) { it.kind = "video"; it.track = it.lane; }
+      else { it.kind = "audio"; it.track = cam.length + it.lane; }
+    });
+    plan.missing = plan.items.filter(function (it) { return !it.nodeId; }).map(function (it) { return it.path; });
+    plan.items = plan.items.filter(function (it) { return !!it.nodeId; });
+    plan.videoTracks = cam.length;
+    plan.audioTracks = cam.length + rec.length;
+    plan.videoNames = cam.map(function (k) { return k.replace(/#0$/, "").replace(/#(\d+)$/, function (m, n) { return " (" + (+n + 1) + ")"; }); });
+    plan.audioNames = plan.videoNames.concat(rec.map(function (k) {
+      return k.replace(/#0$/, "").replace(/#(\d+)$/, function (m, n) { return " (" + (+n + 1) + ")"; });
+    }));
+    return plan;
+  }
+
   var api = { findEngine: findEngine, runSync: runSync, openInApp: openInApp,
-              candidates: candidates };
+              candidates: candidates, buildTimelinePlan: buildTimelinePlan };
   if (typeof module !== "undefined" && module.exports) { module.exports = api; }
   if (typeof window !== "undefined") { window.MegaSincEngine = api; }
   else { root.MegaSincEngine = api; }
