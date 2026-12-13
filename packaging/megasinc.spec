@@ -29,7 +29,7 @@ a = Analysis(
     [str(ROOT / "run.py")],
     pathex=[str(ROOT)],
     binaries=binaries,
-    datas=[],
+    datas=[(str(ROOT / "premiere-panel"), "premiere-panel")],
     hiddenimports=[],
     excludes=excludes,
     noarchive=False,

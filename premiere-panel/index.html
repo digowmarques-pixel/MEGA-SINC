@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <title>Mega Sinc</title>
+  <link rel="stylesheet" href="css/panel.css">
+</head>
+<body>
+  <header>
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 32 32" width="26" height="26">
+        <rect x="1" y="1" width="30" height="30" rx="7" fill="#121212" stroke="#FFC400" stroke-width="1.5"/>
+        <g stroke="#FFC400" stroke-width="2.2" stroke-linecap="round">
+          <line x1="8" y1="11" x2="8" y2="21"/><line x1="12" y1="8" x2="12" y2="24"/>
+          <line x1="20" y1="9" x2="20" y2="23"/><line x1="24" y1="12" x2="24" y2="20"/>
+        </g>
+        <line x1="16" y1="5" x2="16" y2="27" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>
+      </svg>
+    </div>
+    <div class="brand"><b>MEGA</b> SINC</div>
+    <div class="sub">para Premiere Pro</div>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2><span class="step">1</span> Selecione a mídia</h2>
+      <p class="hint">No painel <b>Projeto</b>, selecione os clipes ou as bins de todas as câmeras e
+        gravadores.</p>
+      <button id="btnRead" class="secondary">Ler seleção do Projeto</button>
+      <div id="selection" class="selection empty">Nada selecionado ainda.</div>
+    </section>
+
+    <section class="card">
+      <h2><span class="step">2</span> Opções</h2>
+      <label class="field">Nome da sequência
+        <input id="seqName" type="text">
+      </label>
+      <label class="field">Sincronizar por
+        <select id="method">
+          <option value="audio">Áudio</option>
+          <option value="hybrid">Áudio + timecode (quando o áudio falhar)</option>
+          <option value="timecode">Somente timecode</option>
+        </select>
+      </label>
+      <label class="check"><input id="mute" type="checkbox"> Silenciar o áudio das câmeras
+        (usar só o gravador)</label>
+      <label class="check"><input id="unsynced" type="checkbox" checked> Colocar os não
+        sincronizados no fim da sequência</label>
+      <label class="check"><input id="clock" type="checkbox" checked> Usar o horário de gravação
+        das câmeras</label>
+    </section>
+
+    <button id="btnSync" class="primary" disabled>▶&nbsp; Sincronizar</button>
+
+    <section id="progressBox" class="card hidden">
+      <div class="progress"><div id="bar"></div><span id="pct">0%</span></div>
+      <div id="progressMsg" class="hint">Preparando…</div>
+      <button id="btnCancel" class="secondary">Cancelar</button>
+    </section>
+
+    <section id="resultBox" class="card hidden">
+      <div id="summary" class="summary"></div>
+      <ul id="clipList" class="clips"></ul>
+      <div class="row">
+        <button id="btnOpenApp" class="secondary">Ajustar no Mega Sinc</button>
+        <button id="btnMulticam" class="secondary">Como fazer multicâmera</button>
+      </div>
+      <p id="multicamHelp" class="hint hidden">Multicâmera no Premiere: arraste a sequência
+        sincronizada para dentro de uma sequência nova, clique com o botão direito no clipe
+        aninhado e escolha <b>Multicâmera › Ativar</b>. Cada câmera vira um ângulo.</p>
+    </section>
+  </main>
+
+  <footer>
+    <div id="engineStatus" class="engine">Procurando o Mega Sinc…</div>
+    <button id="btnLocate" class="link hidden">Localizar…</button>
+  </footer>
+
+  <script src="js/engine.js"></script>
+  <script src="js/main.js"></script>
+</body>
+</html>

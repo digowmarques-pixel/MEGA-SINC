@@ -5,7 +5,7 @@ Sem argumentos (ou com arquivos) abre a interface gráfica; com um subcomando
 """
 import sys
 
-CLI_COMMANDS = {"sync", "info", "gui", "--version", "-h", "--help"}
+CLI_COMMANDS = {"sync", "info", "gui", "install-panel", "--version", "-h", "--help"}
 
 
 def main() -> int:

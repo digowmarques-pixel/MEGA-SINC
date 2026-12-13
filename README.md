@@ -56,6 +56,24 @@ Arraste as pastas do job, clique em **Sincronizar** e exporte a timeline pronta 
 - Timecode embutido (MOV/MXF) e BWF são respeitados nos XMLs.
 - Projetos salvos em `.megasinc`. Cache de análise: re-sincronizar é instantâneo.
 
+## Painel do Adobe Premiere Pro
+
+Sincronize sem sair do Premiere (2022 ou mais novo, Mac e Windows):
+
+1. Instale o painel: no app Mega Sinc, **Ajuda › Instalar painel do Premiere Pro…** (no
+   Windows, o instalador já oferece essa opção). Pela linha de comando:
+   `megasinc install-panel`.
+2. Reinicie o Premiere e abra **Janela › Extensões › Mega Sinc**.
+3. No painel **Projeto**, selecione os clipes ou as bins das câmeras e gravadores (se houver
+   uma bin por câmera, cada bin vira uma faixa) e clique em **▶ Sincronizar**.
+4. O painel cria e abre a sequência sincronizada (numa bin "Mega Sinc") e mostra o relatório:
+   clipes que não sincronizaram aparecem em vermelho. **Ajustar no Mega Sinc** abre os mesmos
+   arquivos no app para ajuste manual e conferência com o player.
+
+O painel usa o motor do app Mega Sinc instalado no computador (mesmos recursos: áudio,
+timecode, horário das câmeras, drift). Ele é uma extensão CEP em `premiere-panel/`; a
+instalação ativa o carregamento de extensões não assinadas (`PlayerDebugMode`) do Premiere.
+
 ## Usar a partir do código-fonte
 
 Requisitos: Python 3.10+ e FFmpeg (no Mac: `brew install ffmpeg`; no Windows:
@@ -138,6 +156,7 @@ opções com `python run.py sync --help`.
 | `megasinc/timeline.py` | montagem da timeline (faixas, sub-faixas, posições) |
 | `megasinc/export/` | FCPXML, XML do Premiere, CSV/JSON, mídia com áudio substituído, drift |
 | `megasinc/gui/` | interface (PySide6/Qt), tema escuro + amarelo |
+| `premiere-panel/` | painel (extensão CEP) do Adobe Premiere Pro |
 | `packaging/` | spec do PyInstaller, scripts de build, instalador, ícones |
 | `tests/` | testes de ponta a ponta com mídia sintética (`pytest`) |
 

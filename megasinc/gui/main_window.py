@@ -506,6 +506,8 @@ class MainWindow(QMainWindow):
         da.setText("Painel de detalhes")
         m.addAction(da)
         m = mb.addMenu("A&juda")
+        m.addAction("Instalar painel do Premiere Pro…", self.on_install_panel)
+        m.addSeparator()
         m.addAction("Como usar", self.on_help)
         m.addAction("FFmpeg em uso", lambda: QMessageBox.information(self, "FFmpeg",
                                                                        describe_tools()))
@@ -1239,6 +1241,21 @@ class MainWindow(QMainWindow):
             "Clipes em vermelho não sincronizaram: confira se o áudio deles é do mesmo "
             "evento, ou reduza a 'Confiança mínima' em ⚙ Opções.\n\n"
             "Botão direito no nome de uma faixa → Definir como referência."))
+
+    def on_install_panel(self) -> None:
+        from ..panel_install import install_panel
+        try:
+            dest = install_panel()
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, APP_NAME, f"Não foi possível instalar o painel: {e}")
+            return
+        self.log(f"Painel do Premiere instalado em {dest}")
+        QMessageBox.information(self, APP_NAME, (
+            "Painel do Premiere Pro instalado.\n\n"
+            "1. Feche e abra o Premiere Pro.\n"
+            "2. Menu Janela › Extensões › Mega Sinc.\n"
+            "3. Selecione os clipes ou bins no painel Projeto e clique em Sincronizar.\n\n"
+            "O painel usa este app para sincronizar — mantenha o Mega Sinc instalado."))
 
     def on_about(self) -> None:
         QMessageBox.about(self, APP_NAME, (

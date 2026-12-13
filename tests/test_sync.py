@@ -276,3 +276,25 @@ def test_two_cameras_no_recorder(tmp_path):
     for t in p.tracks:
         s = sorted((c.placement(), c.placement() + c.duration) for c in t.clips if c.is_synced)
         assert all(b0 >= a1 - 1.0 for (a0, a1), (b0, b1) in zip(s, s[1:]))
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node ausente")
+def test_premiere_panel_node(media):
+    """Painel do Premiere: script ExtendScript (Premiere simulado) e ponte com o motor real."""
+    import subprocess
+    root = Path(__file__).resolve().parent.parent
+    r = subprocess.run(["node", "tests/panel/test_host.js"], cwd=root, capture_output=True,
+                       text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    r = subprocess.run(["node", "tests/panel/test_engine.js", str(media)], cwd=root,
+                       capture_output=True, text=True, timeout=600)
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_panel_install(tmp_path):
+    from megasinc.panel_install import install_panel, uninstall_panel
+    dest = install_panel(tmp_path, debug_mode=False)
+    assert (dest / "CSXS" / "manifest.xml").is_file()
+    assert (dest / "jsx" / "host.jsx").is_file() and (dest / "js" / "engine.js").is_file()
+    ET.parse(dest / "CSXS" / "manifest.xml")
+    assert uninstall_panel(tmp_path) and not dest.exists()

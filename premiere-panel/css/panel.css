@@ -1,0 +1,85 @@
+:root {
+  --bg: #141414;
+  --card: #1c1c1c;
+  --line: #2c2c2c;
+  --text: #ececec;
+  --dim: #8e8e8e;
+  --yellow: #ffc400;
+  --yellow-hover: #ffd54a;
+  --red: #ff4d4d;
+  --red-bg: #3a1212;
+  --green: #7bd88f;
+}
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font: 12px/1.45 -apple-system, "Segoe UI", system-ui, sans-serif;
+}
+body { display: flex; flex-direction: column; min-height: 100vh; }
+header {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+  background: #000; border-bottom: 2px solid var(--yellow);
+}
+.brand { font-size: 16px; letter-spacing: 2px; font-weight: 300; }
+.brand b { color: var(--yellow); font-weight: 800; }
+.sub { margin-left: auto; color: var(--dim); font-size: 11px; }
+main { flex: 1; padding: 10px; display: flex; flex-direction: column; gap: 10px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.card.hidden, .hidden { display: none; }
+h2 { margin: 0 0 6px; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+.step {
+  display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%;
+  background: var(--yellow); color: #111; font-size: 11px; font-weight: 800;
+}
+.hint { color: var(--dim); margin: 4px 0 8px; }
+button {
+  font: inherit; cursor: pointer; border-radius: 6px; border: 1px solid #3a3a3a;
+  background: #262626; color: var(--text); padding: 6px 10px;
+}
+button:hover { border-color: var(--yellow); color: var(--yellow); }
+button:disabled { opacity: .45; cursor: default; border-color: #333; color: var(--dim); }
+button.primary {
+  background: var(--yellow); color: #111; border: none; font-size: 15px; font-weight: 700;
+  padding: 11px; border-radius: 8px;
+}
+button.primary:hover:not(:disabled) { background: var(--yellow-hover); color: #111; }
+button.link { background: none; border: none; color: var(--yellow); padding: 0; }
+.row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+.field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; color: var(--dim); }
+input[type=text], select {
+  font: inherit; color: var(--text); background: #111; border: 1px solid #333;
+  border-radius: 5px; padding: 5px 7px;
+}
+input[type=text]:focus, select:focus { outline: none; border-color: var(--yellow); }
+.check { display: flex; gap: 6px; align-items: flex-start; margin: 5px 0; }
+.check input { accent-color: var(--yellow); margin-top: 2px; }
+.selection { margin-top: 8px; max-height: 120px; overflow: auto; }
+.selection.empty { color: var(--dim); }
+.selection .bin { color: var(--yellow); margin-top: 4px; }
+.selection .bin span { color: var(--dim); }
+.progress {
+  position: relative; height: 22px; background: #2a2a2a; border-radius: 5px; overflow: hidden;
+}
+#bar { height: 100%; width: 0; background: var(--yellow); transition: width .2s; }
+#pct { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 700;
+  mix-blend-mode: difference; color: #fff; }
+.summary { padding: 8px; border-radius: 6px; font-weight: 700; text-align: center; }
+.summary.ok { background: var(--yellow); color: #111; }
+.summary.fail { background: #c62828; color: #fff; }
+.clips { list-style: none; padding: 0; margin: 8px 0 0; max-height: 260px; overflow: auto; }
+.clips li {
+  display: flex; gap: 6px; padding: 4px 6px; border-bottom: 1px solid var(--line);
+  align-items: baseline;
+}
+.clips li .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clips li .meta { color: var(--dim); white-space: nowrap; }
+.clips li.ok .icon { color: var(--green); }
+.clips li.est .icon { color: var(--yellow); }
+.clips li.bad { background: var(--red-bg); color: var(--red); }
+.clips li.bad .meta { color: var(--red); }
+footer {
+  display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line);
+  color: var(--dim); font-size: 11px;
+}
+.engine { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.engine.missing { color: var(--red); white-space: normal; }

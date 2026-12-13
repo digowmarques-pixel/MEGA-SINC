@@ -41,6 +41,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("gui", help="abre a interface gráfica")
     sub.add_parser("info", help="mostra onde está o FFmpeg")
+    ip = sub.add_parser("install-panel", help="instala o painel do Premiere Pro")
+    ip.add_argument("--uninstall", action="store_true", help="remove o painel")
     s = sub.add_parser("sync", help="sincroniza arquivos e exporta")
     s.add_argument("inputs", nargs="*", help="arquivos ou pastas")
     s.add_argument("--list", metavar="ARQ.txt",
@@ -102,11 +104,25 @@ def run_sync(args) -> int:
         log_cb = lambda m: print("\n" + m, file=sys.stderr)
     project = Project()
     inputs = list(args.inputs or [])
+    named: dict[str, list[str]] = {}
     if getattr(args, "list", None):
+        # uma mídia por linha; "FAIXA<tab>caminho" força a faixa (ex.: bins do Premiere)
         with open(args.list, encoding="utf-8-sig") as f:
-            inputs += [ln.strip() for ln in f if ln.strip()]
+            for ln in f:
+                ln = ln.rstrip("\r\n")
+                if not ln.strip():
+                    continue
+                if "\t" in ln:
+                    track, _, path = ln.partition("\t")
+                    named.setdefault(track.strip() or "Faixa", []).append(path.strip())
+                else:
+                    inputs.append(ln.strip())
     if inputs:
         project.add_paths(inputs, args.group)
+    for name, files in named.items():
+        tr = project.track(name) or project.add_track(name)
+        for c in project.add_paths(files, "single"):
+            project.move_clip(c, tr.name)
     for spec in args.track or []:
         name, files = spec[0], spec[1:]
         tr = project.track(name) or project.add_track(name)
@@ -220,6 +236,15 @@ def main(argv=None) -> int:
         return run_sync(args)
     if args.cmd == "info":
         print(describe_tools())
+        return 0
+    if args.cmd == "install-panel":
+        from .panel_install import install_panel, uninstall_panel
+        if args.uninstall:
+            print("Painel removido." if uninstall_panel() else "O painel não estava instalado.")
+            return 0
+        dest = install_panel()
+        print(f"Painel instalado em: {dest}\nReinicie o Premiere Pro e abra "
+              "Janela › Extensões › Mega Sinc.")
         return 0
     from .gui.app import run_gui
     return run_gui()
