@@ -8,8 +8,20 @@
     set: function (k, v) { try { localStorage.setItem("megasinc." + k, v); } catch (e) { /* ignora */ } }
   };
 
-  var state = { engine: null, items: [], job: null, lastFiles: [], mode: "timeline",
-                sequence: "" };
+  /* cores de rótulo do Premiere (índice → cor aproximada) */
+  var LABELS = [
+    ["Violeta", "#a17fde"], ["Íris", "#6f88db"], ["Caribe", "#1fbfa0"], ["Lavanda", "#d48cd6"],
+    ["Cerúleo", "#22a7de"], ["Floresta", "#4f9a3a"], ["Rosa", "#e5507a"], ["Manga", "#ef8c34"],
+    ["Roxo", "#8f4fc1"], ["Azul", "#2d5fd4"], ["Azul-petróleo", "#1d8a8a"], ["Magenta", "#c8358f"],
+    ["Bege", "#c8a57a"], ["Verde", "#4cb848"], ["Marrom", "#8a5a2b"], ["Amarelo", "#e2d532"]
+  ];
+  var CAM_COLORS = [4, 6, 7, 8, 10, 11, 1, 3], REC_COLORS = [13, 5, 2, 12];
+
+  var state = {
+    engine: null, mode: "timeline", items: [], sequence: "", job: null, bgJob: null,
+    prepared: {}, result: null, resultItems: [], opts: { order: [], colors: {} },
+    plan: null, syncedId: "", backupId: "", lastFiles: [], applying: false
+  };
 
   /* ---------------------------------------------------- ponte com o Premiere */
   function host(script) {
@@ -24,6 +36,16 @@
   function q(s) {
     return JSON.stringify(String(s)).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
   }
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c];
+    });
+  }
+  function show(view) {
+    ["viewMain", "viewReport", "viewSettings"].forEach(function (v) {
+      $(v).classList.toggle("hidden", v !== view);
+    });
+  }
 
   /* -------------------------------------------------------------- motor */
   function refreshEngine() {
@@ -31,101 +53,93 @@
     var el = $("engineStatus");
     if (state.engine) {
       el.className = "engine";
-      el.textContent = "Motor: " + state.engine[0];
+      el.textContent = state.engine[0];
       el.title = state.engine[0];
-      $("btnLocate").classList.add("hidden");
     } else {
       el.className = "engine missing";
-      el.textContent = "✖ App Mega Sinc não encontrado. Instale o Mega Sinc ou indique onde ele está.";
-      $("btnLocate").classList.remove("hidden");
+      el.textContent = "✖ App Mega Sinc não encontrado";
+      setBg("✖ Instale o app Mega Sinc ou indique onde ele está em ⚙ Configurações.", "missing");
     }
     updateButtons();
   }
-
   function locateEngine() {
     if (!window.cep || !window.cep.fs) { return; }
     var mac = navigator.platform.indexOf("Mac") === 0;
     var r = window.cep.fs.showOpenDialog(false, mac, "Onde está o Mega Sinc?",
       mac ? "/Applications" : "C:\\Program Files", mac ? [] : ["exe"]);
-    if (r && r.data && r.data.length) {
-      store.set("engine", r.data[0]);
-      refreshEngine();
-    }
+    if (r && r.data && r.data.length) { store.set("engine", r.data[0]); refreshEngine(); }
+  }
+  function updateButtons() {
+    $("btnSync").disabled = !state.engine || !!state.job;
   }
 
-  /* ---------------------------------------------------------- seleção */
-  function readSelection() {
+  /* ------------------------------------------------------ modo e leitura */
+  function setMode(mode) {
+    state.mode = mode;
+    store.set("mode", mode);
+    document.body.className = "mode-" + mode;
+    $("tabTimeline").classList.toggle("active", mode === "timeline");
+    $("tabProject").classList.toggle("active", mode === "project");
+    $("hint").textContent = mode === "timeline"
+      ? "Jogue todos os clipes numa sequência, deixe-a aberta e clique."
+      : "Selecione os clipes ou as bins no painel Projeto e clique.";
+    state.items = [];
+    setBg("", "");
+  }
+
+  function readSource() {
     var call = state.mode === "timeline" ? "MegaSinc.readTimeline()" : "MegaSinc.getSelection()";
     return host(call).then(function (r) {
       if (!r.ok) { throw new Error(r.error); }
       state.items = r.items;
       state.sequence = r.sequence || "";
-      renderSelection();
-      updateButtons();
       return r.items;
     });
   }
 
-  /* Grupo (faixa) de cada clipe: a bin no modo Projeto; no modo timeline, a trilha
-     onde o clipe está — só se as câmeras foram separadas em trilhas diferentes. */
   function groupOf(it) { return state.mode === "timeline" ? it.track : (it.bin || "(raiz)"); }
-
-  function groups(items) {
-    var map = {};
-    items.forEach(function (it) { var g = groupOf(it); (map[g] = map[g] || []).push(it); });
-    return map;
-  }
-
   function useGroups(items) {
-    if (state.mode !== "timeline") { return Object.keys(groups(items)).length > 1; }
+    if (state.mode !== "timeline") {
+      var g = {};
+      items.forEach(function (it) { g[groupOf(it)] = true; });
+      return Object.keys(g).length > 1;
+    }
     var v = {}, a = {};
     items.forEach(function (it) { (it.track.charAt(0) === "V" ? v : a)[it.track] = true; });
     return Object.keys(v).length > 1 || Object.keys(a).length > 1;
   }
 
-  function renderSelection() {
-    var box = $("selection");
-    if (!state.items.length) {
-      box.className = "selection empty";
-      box.textContent = state.mode === "timeline"
-        ? "Nenhum clipe na sequência aberta. Jogue os clipes na timeline e leia de novo."
-        : "Nenhuma mídia na seleção. Selecione clipes ou bins no painel Projeto.";
-      return;
-    }
-    var tl = state.mode === "timeline";
-    var split = useGroups(state.items);
-    var g = groups(state.items);
-    if (tl && !split) {          // aparelhos pela pasta: mostra as pastas
-      g = {};
-      state.items.forEach(function (it) {
-        var parts = String(it.path).split(/[\\/]/);
-        var folder = parts.length > 1 ? parts[parts.length - 2] : "(pasta)";
-        (g[folder] = g[folder] || []).push(it);
+  /* ------------------------------------------- análise em segundo plano */
+  function setBg(text, cls) {
+    var el = $("bgStatus");
+    el.textContent = text;
+    el.className = "bgstatus " + (cls || "");
+    $("logoBars").classList.toggle("busy", cls === "busy" || !!state.job);
+  }
+
+  function readyText(n) { return "✔ " + n + " clipe(s) prontos — a sincronização vai ser rápida."; }
+
+  function backgroundTick() {
+    if (store.get("auto", "1") !== "1" || state.job || state.bgJob || !state.engine ||
+        document.hidden || $("viewMain").classList.contains("hidden")) { return; }
+    readSource().then(function (items) {
+      if (state.job || state.bgJob) { return; }
+      if (!items.length) {
+        setBg(state.mode === "timeline" ? "Sequência aberta sem clipes." : "Nada selecionado no Projeto.", "");
+        return;
+      }
+      var todo = items.map(function (it) { return it.path; })
+        .filter(function (p) { return !state.prepared[p]; });
+      if (!todo.length) { setBg(readyText(items.length), "ready"); return; }
+      setBg("Ouvindo " + todo.length + " clipe(s) em segundo plano…", "busy");
+      state.bgJob = Engine.runPrepare(state.engine, todo, function (f) {
+        setBg("Ouvindo em segundo plano… " + Math.round(f * 100) + "%", "busy");
       });
-    }
-    var names = Object.keys(g);
-    box.className = "selection";
-    box.innerHTML = "<div><b>" + state.items.length + " arquivo(s)</b>" +
-      (tl ? " na sequência “" + escapeHtml(state.sequence) + "”" : "") +
-      (split ? (tl ? " — cada trilha vira um aparelho" : " em " + names.length +
-        " bins — cada bin vira uma faixa") : (tl ? " — aparelhos detectados pela pasta/nome"
-        : "")) + "</div>";
-    names.forEach(function (n) {
-      var d = document.createElement("div");
-      d.className = "bin";
-      d.innerHTML = "▸ " + escapeHtml(n) + " <span>(" + g[n].length + ")</span>";
-      box.appendChild(d);
-    });
-  }
-
-  function escapeHtml(s) {
-    return String(s).replace(/[&<>"]/g, function (c) {
-      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;" }[c];
-    });
-  }
-
-  function updateButtons() {
-    $("btnSync").disabled = !state.engine || !!state.job;
+      state.bgJob.promise.then(function () {
+        todo.forEach(function (p) { state.prepared[p] = true; });
+        setBg(readyText(items.length), "ready");
+      }, function () { setBg("", ""); }).then(function () { state.bgJob = null; });
+    }, function () { /* sem projeto/sequência: tenta de novo depois */ });
   }
 
   /* ------------------------------------------------------- sincronizar */
@@ -135,24 +149,37 @@
     $("pct").textContent = pct + "%";
     if (msg) { $("progressMsg").textContent = msg; }
   }
-
   function showError(msg) {
-    $("resultBox").classList.remove("hidden");
-    var s = $("summary");
-    s.className = "summary fail";
-    s.textContent = "✖ " + msg;
-    $("clipList").innerHTML = "";
+    var e = $("errorBox");
+    e.textContent = "✖ " + msg;
+    e.classList.remove("hidden");
+  }
+
+  function planFor(result, items) {
+    var first = Engine.buildTimelinePlan(result, items, null, state.opts);
+    var ci = 0, ri = 0;                       // cores padrão para aparelhos novos
+    first.devices.forEach(function (d) {
+      if (state.opts.colors[d.name] === undefined) {
+        state.opts.colors[d.name] = d.video ? CAM_COLORS[ci++ % CAM_COLORS.length]
+                                            : REC_COLORS[ri++ % REC_COLORS.length];
+      }
+    });
+    var plan = Engine.buildTimelinePlan(result, items, null, state.opts);
+    plan.cameraAudio = $("camAudio").value;
+    plan.trimAudio = $("trimAudio").value === "1";
+    return plan;
   }
 
   function sync() {
     if (!state.engine || state.job) { return; }
-    var start = state.items.length ? Promise.resolve(state.items) : readSelection();
-    start.then(function (items) {
+    if (state.bgJob) { state.bgJob.cancel(); state.bgJob = null; }
+    $("errorBox").classList.add("hidden");
+    var t0 = Date.now();
+    readSource().then(function (items) {
       if (!items.length) {
         throw new Error(state.mode === "timeline" ? "A sequência aberta não tem clipes."
           : "Selecione clipes ou bins no painel Projeto.");
       }
-      saveOptions();
       var byGroup = useGroups(items);
       var files = items.map(function (it) {
         var g = groupOf(it);
@@ -160,149 +187,277 @@
         return byGroup ? g + "\t" + it.path : it.path;
       });
       state.lastFiles = items.map(function (it) { return it.path; });
-      $("resultBox").classList.add("hidden");
+      state.resultItems = items;
+      state.opts = { order: [], colors: {} };
       $("progressBox").classList.remove("hidden");
       setProgress(0, "Preparando…");
       state.job = Engine.runSync({
-        command: state.engine,
-        files: files,
+        command: state.engine, files: files,
         name: $("seqName").value || "Mega Sinc",
-        method: $("method").value,
-        muteCameraAudio: $("mute").checked,
-        includeUnsynced: state.mode === "project" && $("unsynced").checked,
-        noClock: !$("clock").checked,
+        method: store.get("method", "audio"),
+        muteCameraAudio: $("camAudio").value !== "kept",
+        includeUnsynced: state.mode === "project" && store.get("unsynced", "1") === "1",
+        noClock: store.get("clock", "0") !== "1",
         onProgress: setProgress
       });
+      setBg("Sincronizando…", "busy");
       updateButtons();
       return state.job.promise;
     }).then(function (res) {
+      state.result = res;
+      state.lastFiles.forEach(function (p) { state.prepared[p] = true; });
       if (state.mode === "timeline") {
         setProgress(1, "Reorganizando a sequência no Premiere…");
-        var plan = Engine.buildTimelinePlan(res, state.items);
-        plan.muteCameraAudio = $("mute").checked;
-        return host("MegaSinc.applyTimeline(" + q(JSON.stringify(plan)) + "," +
-          ($("backup").checked ? "true" : "false") + ")").then(function (r) {
+        state.plan = planFor(res, state.resultItems);
+        return host("MegaSinc.applyTimeline(" + q(JSON.stringify(state.plan)) + "," +
+          (store.get("backup", "1") === "1" ? "true" : "false") + ")").then(function (r) {
           if (!r.ok) { throw new Error(r.error); }
-          renderResult(res, r);
+          state.syncedId = r.sequenceId || "";
+          state.backupId = r.backupId || "";
+          renderReport(res, r, (Date.now() - t0) / 1000);
         });
       }
       setProgress(1, "Criando a sequência no Premiere…");
       return host("MegaSinc.importSequence(" + q(res.xml) + "," + q($("seqName").value || "Mega Sinc") +
         "," + q("Mega Sinc") + ")").then(function (imp) {
         if (!imp.ok) { throw new Error(imp.error); }
-        renderResult(res, imp);
+        state.syncedId = imp.sequenceId || "";
+        state.backupId = "";
+        renderReport(res, imp, (Date.now() - t0) / 1000);
       });
     }).catch(function (e) {
       showError(e.message || String(e));
     }).then(function () {
       state.job = null;
       $("progressBox").classList.add("hidden");
+      setBg("", "");
       updateButtons();
     });
   }
 
-  function renderResult(res, imp) {
-    $("resultBox").classList.remove("hidden");
-    var bad = res.clips.filter(function (c) { return !c.synced; });
-    var est = res.clips.filter(function (c) { return c.synced && c.estimated; });
-    var s = $("summary");
-    var where = state.mode === "timeline" ? " — sequência “" + imp.sequence + "” reorganizada"
-      : " na sequência “" + imp.sequence + "”";
-    if (bad.length) {
-      s.className = "summary fail";
-      s.textContent = "✖ " + bad.length + " clipe(s) NÃO sincronizado(s) — " + res.synced + "/" +
-        res.total + where + (state.mode === "timeline" ? " (os que falharam estão no fim, com ✖)" : "");
-    } else {
-      s.className = "summary ok";
-      s.textContent = "✔ " + res.synced + "/" + res.total + " clipes sincronizados" + where +
-        (est.length ? " (" + est.length + " em blocos separados — sem áudio em comum com o resto)" : "");
-    }
-    if (imp.backup) { s.textContent += " · cópia guardada: “" + imp.backup + "”"; }
-    if (imp.mismatches && imp.mismatches.length) {
-      s.className = "summary fail";
-      s.textContent += " · ✖ " + imp.mismatches.length + " clipe(s) fora da trilha esperada: " +
-        imp.mismatches.slice(0, 3).join("; ") + (imp.mismatches.length > 3 ? "…" : "");
-    }
-    if (imp.failed && imp.failed.length) {
-      s.className = "summary fail";
-      s.textContent += " · ✖ " + imp.failed.length + " clipe(s) não puderam ser colocados na timeline";
-    }
-    var ul = $("clipList");
-    ul.innerHTML = "";
-    var order = bad.concat(res.clips.filter(function (c) { return c.synced; }));
-    order.forEach(function (c) {
-      var li = document.createElement("li");
-      li.className = !c.synced ? "bad" : (c.estimated ? "est" : "ok");
-      var icon = !c.synced ? "✖" : (c.estimated ? "◩" : "✔");
-      var blk = /^bloco \d+/.exec(c.message || "");
-      var meta = !c.synced ? (c.message || c.status) :
-        (c.track + " · " + formatTime(c.position) +
-         (c.estimated ? (blk ? " · " + blk[0] + " (separado)" : " · pelo horário") : ""));
-      li.innerHTML = "<span class='icon'>" + icon + "</span><span class='name'>" + escapeHtml(c.name) +
-        "</span><span class='meta'>" + escapeHtml(meta) + "</span>";
-      li.title = c.path + (c.message ? "\n" + c.message : "");
-      ul.appendChild(li);
-    });
-  }
-
+  /* ----------------------------------------------------------- relatório */
   function formatTime(sec) {
     if (sec === null || sec === undefined) { return "—"; }
     var h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
     return (h ? h + ":" : "") + (h ? String(m).padStart(2, "0") : m) + ":" + s.toFixed(2).padStart(5, "0");
   }
 
-  /* ------------------------------------------------------------ opções */
-  function setMode(mode) {
-    state.mode = mode;
-    store.set("mode", mode);
-    document.body.className = "mode-" + mode;
-    $("tabTimeline").classList.toggle("active", mode === "timeline");
-    $("tabProject").classList.toggle("active", mode === "project");
-    $("btnRead").textContent = mode === "timeline" ? "Ler timeline" : "Ler seleção do Projeto";
-    state.items = [];
-    $("selection").className = "selection empty";
-    $("selection").textContent = "Nada lido ainda.";
+  function renderReport(res, imp, secs) {
+    var bad = res.clips.filter(function (c) { return !c.synced; });
+    var est = res.clips.filter(function (c) { return c.synced && c.estimated; });
+    $("stSynced").textContent = res.synced;
+    $("stTime").textContent = secs < 10 ? secs.toFixed(1) + "s" : Math.round(secs) + "s";
+    $("stFailed").textContent = bad.length;
+    $("stFailBox").classList.toggle("zero", !bad.length);
+    var s = $("summary");
+    var name = imp.sequence;
+    if (bad.length) {
+      s.className = "summary fail";
+      s.textContent = "✖ " + bad.length + " clipe(s) não sincronizado(s) — " +
+        (state.mode === "timeline" ? "estão no fim de “" + name + "”, com ✖" : "sequência “" + name + "”");
+    } else {
+      s.className = "summary ok";
+      s.textContent = "✔ Tudo sincronizado em “" + name + "”" +
+        (est.length ? " (" + est.length + " em blocos separados)" : "");
+    }
+    if (imp.mismatches && imp.mismatches.length) {
+      s.className = "summary fail";
+      s.textContent += " · ✖ " + imp.mismatches.length + " fora da trilha esperada: " +
+        imp.mismatches.slice(0, 2).join("; ");
+    }
+    if (imp.failed && imp.failed.length) {
+      s.className = "summary fail";
+      s.textContent += " · ✖ " + imp.failed.length + " não puderam ser colocados";
+    }
+    renderList(res);
+    $("clipList").classList.toggle("hidden", !bad.length);
+    $("lnkList").textContent = bad.length ? "esconder lista" : "mostrar lista";
+    $("btnShowOriginal").disabled = !state.backupId;
+    $("btnShowSynced").classList.add("active");
+    $("btnShowOriginal").classList.remove("active");
+    $("multicamMsg").classList.add("hidden");
+    $("liveStatus").textContent = "";
+    if (state.mode === "timeline") { renderDevices(); }
+    show("viewReport");
   }
 
-  function saveOptions() {
-    store.set("backup", $("backup").checked ? "1" : "0");
-    store.set("method", $("method").value);
-    store.set("mute", $("mute").checked ? "1" : "0");
-    store.set("unsynced", $("unsynced").checked ? "1" : "0");
-    store.set("clock", $("clock").checked ? "1" : "0");
+  function renderList(res) {
+    var ul = $("clipList");
+    ul.innerHTML = "";
+    var bad = res.clips.filter(function (c) { return !c.synced; });
+    bad.concat(res.clips.filter(function (c) { return c.synced; })).forEach(function (c) {
+      var li = document.createElement("li");
+      li.className = !c.synced ? "bad" : (c.estimated ? "est" : "ok");
+      var blk = /^bloco \d+/.exec(c.message || "");
+      var meta = !c.synced ? (c.message || c.status) :
+        (c.track + " · " + formatTime(c.position) +
+         (c.estimated ? (blk ? " · " + blk[0] + " (separado)" : " · pelo horário") : ""));
+      li.innerHTML = "<span class='icon'>" + (!c.synced ? "✖" : (c.estimated ? "◩" : "✔")) +
+        "</span><span class='name'>" + escapeHtml(c.name) + "</span><span class='meta'>" +
+        escapeHtml(meta) + "</span>";
+      li.title = c.path + (c.message ? "\n" + c.message : "");
+      ul.appendChild(li);
+    });
   }
-  function loadOptions() {
+
+  function trackLabel(d) {
+    var deleted = $("camAudio").value === "deleted";
+    var a0 = d.atrack - (deleted && !d.video ? state.plan.camAudioTracks : 0);
+    var aud = "A" + (a0 + 1) + (d.ach > 1 ? "–A" + (a0 + d.ach) : "");
+    if (d.video) {
+      var vi = state.plan.devices.filter(function (x) { return x.video; }).indexOf(d);
+      return "V" + (vi + 1) + (deleted ? "" : " + " + aud);
+    }
+    return aud;
+  }
+
+  function renderDevices() {
+    var ul = $("devList");
+    ul.innerHTML = "";
+    state.plan.devices.forEach(function (d) {
+      var li = document.createElement("li");
+      var color = state.opts.colors[d.name];
+      li.innerHTML = "<span class='dot'></span>" +
+        "<span class='dname'>" + (d.video ? "🎥 " : "🎙 ") + escapeHtml(d.name) +
+        (d.synced ? "" : " <span style='color:#ff4d4d'>(só falhas)</span>") + "</span>" +
+        "<span class='tracks'>" + trackLabel(d) + "</span>" +
+        "<button class='up' title='Subir'>▲</button><button class='down' title='Descer'>▼</button>";
+      var dot = li.querySelector(".dot");
+      dot.style.background = color !== undefined ? LABELS[color][1] : "#555";
+      dot.title = "Cor: " + (color !== undefined ? LABELS[color][0] : "—") + " (clique para trocar)";
+      dot.addEventListener("click", function () {
+        state.opts.colors[d.name] = ((color === undefined ? -1 : color) + 1) % LABELS.length;
+        reapply();
+      });
+      li.querySelector(".up").addEventListener("click", function () { move(d, -1); });
+      li.querySelector(".down").addEventListener("click", function () { move(d, +1); });
+      ul.appendChild(li);
+    });
+  }
+
+  function move(d, dir) {
+    var same = state.plan.devices.filter(function (x) { return x.video === d.video; })
+      .map(function (x) { return x.name; });
+    var i = same.indexOf(d.name), j = i + dir;
+    if (j < 0 || j >= same.length) { return; }
+    same[i] = same[j];
+    same[j] = d.name;
+    var other = state.plan.devices.filter(function (x) { return x.video !== d.video; })
+      .map(function (x) { return x.name; });
+    state.opts.order = d.video ? same.concat(other) : other.concat(same);
+    reapply();
+  }
+
+  /* reaplica o plano na sequência sincronizada (ajustes ao vivo) */
+  function reapply() {
+    if (state.applying || !state.result || state.mode !== "timeline") { return; }
+    state.applying = true;
+    $("liveStatus").textContent = "atualizando…";
+    store.set("camAudio", $("camAudio").value);
+    state.plan = planFor(state.result, state.resultItems);
+    var open = state.syncedId ? host("MegaSinc.openSequenceById(" + q(state.syncedId) + ")") : Promise.resolve();
+    open.then(function () {
+      return host("MegaSinc.applyTimeline(" + q(JSON.stringify(state.plan)) + ",false)");
+    }).then(function (r) {
+      if (!r.ok) { throw new Error(r.error); }
+      $("btnShowSynced").classList.add("active");
+      $("btnShowOriginal").classList.remove("active");
+      $("liveStatus").textContent = r.trimmed === null && state.plan.trimAudio
+        ? "✖ corte ao vídeo não suportado nesta versão" : "✔ atualizado";
+      renderDevices();
+    }).catch(function (e) {
+      $("liveStatus").textContent = "✖ " + (e.message || e);
+    }).then(function () { state.applying = false; });
+  }
+
+  function showSequence(original) {
+    var id = original ? state.backupId : state.syncedId;
+    if (!id) { return; }
+    host("MegaSinc.openSequenceById(" + q(id) + ")").then(function (r) {
+      if (!r.ok) { throw new Error(r.error); }
+      $("btnShowOriginal").classList.toggle("active", original);
+      $("btnShowSynced").classList.toggle("active", !original);
+    }).catch(function (e) { $("liveStatus").textContent = "✖ " + e.message; });
+  }
+
+  function createMulticam() {
+    var msg = $("multicamMsg");
+    msg.classList.remove("hidden");
+    if (!state.syncedId) { msg.textContent = "Sincronize primeiro."; return; }
+    msg.textContent = "Criando multicâmera…";
+    host("MegaSinc.createMulticam(" + q(state.syncedId) + "," +
+         q((state.sequence || "Mega Sinc") + " — multicâmera") + ")").then(function (r) {
+      if (!r.ok) { throw new Error(r.error); }
+      msg.textContent = r.enabled
+        ? "✔ Multicâmera “" + r.sequence + "” criada e aberta. Abra o monitor multicâmera para cortar."
+        : "✔ Sequência “" + r.sequence + "” criada e aberta. Falta 1 clique: botão direito no clipe › " +
+          "Multicâmera › Ativar.";
+    }).catch(function (e) { msg.textContent = "✖ " + (e.message || e); });
+  }
+
+  /* -------------------------------------------------------- configurações */
+  function openSettings() {
     $("method").value = store.get("method", "audio");
-    $("mute").checked = store.get("mute", "0") === "1";
-    $("unsynced").checked = store.get("unsynced", "1") === "1";
-    $("clock").checked = store.get("clock", "0") === "1";
     $("backup").checked = store.get("backup", "1") === "1";
-    var d = new Date();
-    $("seqName").value = "Mega Sinc " + d.toLocaleDateString("pt-BR") + " " +
-      String(d.getHours()).padStart(2, "0") + "h" + String(d.getMinutes()).padStart(2, "0");
+    $("auto").checked = store.get("auto", "1") === "1";
+    $("clock").checked = store.get("clock", "0") === "1";
+    $("unsynced").checked = store.get("unsynced", "1") === "1";
+    $("cacheSize").textContent = "…";
+    if (state.engine) {
+      Engine.cacheInfo(state.engine).then(function (r) {
+        $("cacheSize").textContent = (r.bytes / 1e6).toFixed(1) + " MB";
+      }, function () { $("cacheSize").textContent = "—"; });
+    }
+    show("viewSettings");
+  }
+  function closeSettings() {
+    store.set("method", $("method").value);
+    store.set("backup", $("backup").checked ? "1" : "0");
+    store.set("auto", $("auto").checked ? "1" : "0");
+    store.set("clock", $("clock").checked ? "1" : "0");
+    store.set("unsynced", $("unsynced").checked ? "1" : "0");
+    show("viewMain");
+  }
+  function clearCache() {
+    if (!state.engine) { return; }
+    $("cacheSize").textContent = "limpando…";
+    Engine.cacheInfo(state.engine, true).then(function (r) {
+      state.prepared = {};
+      $("cacheSize").textContent = (r.bytes / 1e6).toFixed(1) + " MB";
+    }, function (e) { $("cacheSize").textContent = "✖ " + e.message; });
   }
 
   /* ------------------------------------------------------------- início */
   document.addEventListener("DOMContentLoaded", function () {
-    loadOptions();
+    var d = new Date();
+    $("seqName").value = "Mega Sinc " + d.toLocaleDateString("pt-BR") + " " +
+      String(d.getHours()).padStart(2, "0") + "h" + String(d.getMinutes()).padStart(2, "0");
+    $("camAudio").value = store.get("camAudio", "kept");
     setMode(store.get("mode", "timeline"));
     refreshEngine();
-    $("tabTimeline").addEventListener("click", function () { setMode("timeline"); });
-    $("tabProject").addEventListener("click", function () { setMode("project"); });
-    $("btnRead").addEventListener("click", function () {
-      readSelection().catch(function (e) { showError(e.message); });
-    });
+    $("tabTimeline").addEventListener("click", function () { setMode("timeline"); show("viewMain"); });
+    $("tabProject").addEventListener("click", function () { setMode("project"); show("viewMain"); });
     $("btnSync").addEventListener("click", sync);
     $("btnCancel").addEventListener("click", function () { if (state.job) { state.job.cancel(); } });
+    $("btnSettings").addEventListener("click", openSettings);
+    $("btnSettingsDone").addEventListener("click", closeSettings);
+    $("btnClearCache").addEventListener("click", clearCache);
     $("btnLocate").addEventListener("click", locateEngine);
+    $("btnDone").addEventListener("click", function () { show("viewMain"); });
+    $("lnkList").addEventListener("click", function (e) {
+      e.preventDefault();
+      var hidden = $("clipList").classList.toggle("hidden");
+      $("lnkList").textContent = hidden ? "mostrar lista" : "esconder lista";
+    });
+    $("camAudio").addEventListener("change", reapply);
+    $("trimAudio").addEventListener("change", reapply);
+    $("btnShowSynced").addEventListener("click", function () { showSequence(false); });
+    $("btnShowOriginal").addEventListener("click", function () { showSequence(true); });
+    $("btnMulticam").addEventListener("click", createMulticam);
     $("btnOpenApp").addEventListener("click", function () {
       if (state.engine && state.lastFiles.length) { Engine.openInApp(state.engine, state.lastFiles); }
     });
-    $("btnMulticam").addEventListener("click", function () {
-      $("multicamHelp").classList.toggle("hidden");
-    });
-    host("MegaSinc.ping()").then(function (r) {
-      if (r.ok && !r.project) { showError("Abra ou crie um projeto no Premiere."); }
-    }).catch(function () { /* fora do Premiere (prévia) */ });
+    setInterval(backgroundTick, 4000);
+    setTimeout(backgroundTick, 800);
   });
 })();

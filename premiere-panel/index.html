@@ -5,86 +5,108 @@
   <title>Mega Sinc</title>
   <link rel="stylesheet" href="css/panel.css">
 </head>
-<body>
+<body class="mode-timeline">
   <header>
-    <div class="logo" aria-hidden="true">
-      <svg viewBox="0 0 32 32" width="26" height="26">
-        <rect x="1" y="1" width="30" height="30" rx="7" fill="#121212" stroke="#FFC400" stroke-width="1.5"/>
-        <g stroke="#FFC400" stroke-width="2.2" stroke-linecap="round">
-          <line x1="8" y1="11" x2="8" y2="21"/><line x1="12" y1="8" x2="12" y2="24"/>
-          <line x1="20" y1="9" x2="20" y2="23"/><line x1="24" y1="12" x2="24" y2="20"/>
-        </g>
-        <line x1="16" y1="5" x2="16" y2="27" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/>
-      </svg>
-    </div>
     <div class="brand"><b>MEGA</b> SINC</div>
-    <div class="sub">para Premiere Pro</div>
+    <div class="tabs small">
+      <button id="tabTimeline" class="tab active" title="Sincroniza a sequência aberta">Timeline</button>
+      <button id="tabProject" class="tab" title="Cria uma sequência com a seleção do painel Projeto">Projeto</button>
+    </div>
+    <button id="btnSettings" class="icon" title="Configurações">⚙</button>
   </header>
 
-  <main>
-    <section class="card">
-      <h2><span class="step">1</span> Mídia</h2>
-      <div class="tabs">
-        <button id="tabTimeline" class="tab">Timeline</button>
-        <button id="tabProject" class="tab">Painel Projeto</button>
-      </div>
-      <p id="hintTimeline" class="hint">Jogue todos os clipes numa sequência — pode ser tudo numa
-        trilha só — e deixe-a <b>aberta</b>. O Mega Sinc reorganiza essa mesma sequência: uma
-        trilha por câmera/gravador, tudo sincronizado.</p>
-      <p id="hintProject" class="hint">No painel <b>Projeto</b>, selecione os clipes ou as bins de
-        todas as câmeras e gravadores. O Mega Sinc cria uma sequência nova.</p>
-      <button id="btnRead" class="secondary">Ler timeline</button>
-      <div id="selection" class="selection empty">Nada selecionado ainda.</div>
-    </section>
+  <!-- ====================================================== tela principal -->
+  <section id="viewMain" class="view">
+    <button id="btnSync" class="bigsync" disabled>
+      <span class="bars" id="logoBars"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span>
+      <span class="label">SINCRONIZAR</span>
+    </button>
+    <p id="hint" class="hint center"></p>
+    <div id="bgStatus" class="bgstatus"></div>
 
-    <section class="card">
-      <h2><span class="step">2</span> Opções</h2>
-      <label class="field projectOnly">Nome da sequência
-        <input id="seqName" type="text">
-      </label>
-      <label class="check timelineOnly"><input id="backup" type="checkbox" checked> Guardar uma
-        cópia da sequência original antes de reorganizar</label>
-      <label class="field">Sincronizar por
-        <select id="method">
-          <option value="audio">Áudio</option>
-          <option value="hybrid">Áudio + timecode (quando o áudio falhar)</option>
-          <option value="timecode">Somente timecode</option>
-        </select>
-      </label>
-      <label class="check"><input id="mute" type="checkbox"> Silenciar o áudio das câmeras
-        (usar só o gravador)</label>
-      <label class="check projectOnly"><input id="unsynced" type="checkbox" checked> Colocar os não
-        sincronizados no fim da sequência</label>
-      <label class="check" title="Opcional. A sincronia continua sendo pelo áudio; o horário
-só ajuda a descartar falsos encontros e a ordenar blocos sem áudio em comum."><input id="clock"
-        type="checkbox"> Ajudar com o horário das câmeras (opcional)</label>
-    </section>
-
-    <button id="btnSync" class="primary" disabled>▶&nbsp; Sincronizar</button>
-
-    <section id="progressBox" class="card hidden">
+    <div id="progressBox" class="progressbox hidden">
       <div class="progress"><div id="bar"></div><span id="pct">0%</span></div>
       <div id="progressMsg" class="hint">Preparando…</div>
       <button id="btnCancel" class="secondary">Cancelar</button>
-    </section>
+    </div>
+    <div id="errorBox" class="summary fail hidden"></div>
+  </section>
 
-    <section id="resultBox" class="card hidden">
-      <div id="summary" class="summary"></div>
-      <ul id="clipList" class="clips"></ul>
-      <div class="row">
-        <button id="btnOpenApp" class="secondary">Ajustar no Mega Sinc</button>
-        <button id="btnMulticam" class="secondary">Como fazer multicâmera</button>
+  <!-- =========================================================== relatório -->
+  <section id="viewReport" class="view hidden">
+    <div class="stats">
+      <div class="stat"><b id="stSynced">0</b><span>sincronizados</span></div>
+      <div class="stat"><b id="stTime">0s</b><span>tempo</span></div>
+      <div class="stat bad" id="stFailBox"><b id="stFailed">0</b><span>não sincronizaram</span>
+        <a href="#" id="lnkList">mostrar lista</a></div>
+    </div>
+    <div id="summary" class="summary"></div>
+    <ul id="clipList" class="clips hidden"></ul>
+
+    <div class="card timelineOnly" id="liveBox">
+      <h3>Ajustes desta sequência <span id="liveStatus" class="live"></span></h3>
+      <div class="grid2">
+        <label class="field">Áudio das câmeras
+          <select id="camAudio">
+            <option value="kept">Mantido</option>
+            <option value="muted">Mudo</option>
+            <option value="deleted">Apagado</option>
+          </select>
+        </label>
+        <label class="field">Áudio dos gravadores
+          <select id="trimAudio">
+            <option value="0">Inteiro</option>
+            <option value="1">Cortado ao vídeo</option>
+          </select>
+        </label>
       </div>
-      <p id="multicamHelp" class="hint hidden">Multicâmera no Premiere: arraste a sequência
-        sincronizada para dentro de uma sequência nova, clique com o botão direito no clipe
-        aninhado e escolha <b>Multicâmera › Ativar</b>. Cada câmera vira um ângulo.</p>
-    </section>
-  </main>
+      <div class="seqtoggle">
+        <span>Sequência</span>
+        <button id="btnShowSynced" class="tab active">Sincronizada</button>
+        <button id="btnShowOriginal" class="tab">Original</button>
+      </div>
+      <h3>Ordem das trilhas <span class="dim">(topo primeiro)</span></h3>
+      <ul id="devList" class="devices"></ul>
+    </div>
 
-  <footer>
-    <div id="engineStatus" class="engine">Procurando o Mega Sinc…</div>
-    <button id="btnLocate" class="link hidden">Localizar…</button>
-  </footer>
+    <div class="row">
+      <button id="btnMulticam" class="secondary">▦ Criar multicâmera</button>
+      <button id="btnOpenApp" class="secondary">Ajustar no Mega Sinc</button>
+    </div>
+    <p id="multicamMsg" class="hint hidden"></p>
+    <button id="btnDone" class="primary">Concluído</button>
+  </section>
+
+  <!-- ======================================================= configurações -->
+  <section id="viewSettings" class="view hidden">
+    <h3>Configurações</h3>
+    <label class="field">Sincronizar por
+      <select id="method">
+        <option value="audio">Áudio</option>
+        <option value="hybrid">Áudio + timecode (quando o áudio falhar)</option>
+        <option value="timecode">Somente timecode</option>
+      </select>
+    </label>
+    <label class="check timelineOnly"><input id="backup" type="checkbox" checked> Guardar a sequência
+      original antes de reorganizar</label>
+    <label class="check"><input id="auto" type="checkbox" checked> Analisar o áudio automaticamente em
+      segundo plano</label>
+    <label class="check" title="Opcional. A sincronia continua sendo pelo áudio; o horário só ajuda
+a descartar falsos encontros e ordenar blocos sem áudio em comum."><input id="clock"
+      type="checkbox"> Ajudar com o horário das câmeras (opcional)</label>
+    <label class="check projectOnly"><input id="unsynced" type="checkbox" checked> Pôr os não
+      sincronizados no fim da sequência</label>
+    <label class="field projectOnly">Nome da nova sequência
+      <input id="seqName" type="text">
+    </label>
+    <div class="card">
+      <div class="rowline"><span>Análise salva</span><b id="cacheSize">—</b>
+        <button id="btnClearCache" class="secondary small">Limpar</button></div>
+      <div class="rowline"><span>Motor</span><span id="engineStatus" class="engine">…</span>
+        <button id="btnLocate" class="secondary small">Localizar…</button></div>
+    </div>
+    <button id="btnSettingsDone" class="primary">Voltar</button>
+  </section>
 
   <script src="js/engine.js"></script>
   <script src="js/main.js"></script>

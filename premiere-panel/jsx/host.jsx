@@ -112,7 +112,8 @@ MegaSinc.importSequence = function (xmlPath, seqName, binName) {
         if (!seq) { return MegaSinc.fail("O Premiere não criou a sequência a partir do XML."); }
         if (seqName) { try { seq.name = seqName; } catch (e3) {} }
         proj.openSequence(seq.sequenceID);
-        return MegaSinc.ok({ sequence: seq.name, imported: !!imported, bin: target.name });
+        return MegaSinc.ok({ sequence: seq.name, sequenceId: seq.sequenceID, imported: !!imported,
+                             bin: target.name });
     } catch (e) { return MegaSinc.fail(e); }
 };
 
@@ -228,12 +229,32 @@ MegaSinc.applyTimeline = function (planJson, keepBackup) {
         var proj = app.project;
         var seq = proj.activeSequence;
         if (!seq) { return MegaSinc.fail("Nenhuma sequência aberta."); }
-        var backup = "";
+        var backup = "", backupId = "";
         if (keepBackup) {
-            try { if (seq.clone()) { backup = seq.name + " (cópia)"; } } catch (e0) { backup = ""; }
+            try {
+                var before = {}, b;
+                for (b = 0; b < proj.sequences.numSequences; b++) { before[proj.sequences[b].sequenceID] = true; }
+                if (seq.clone()) {
+                    for (b = 0; b < proj.sequences.numSequences; b++) {
+                        var cs = proj.sequences[b];
+                        if (!before[cs.sequenceID]) {
+                            try { cs.name = seq.name + " (original)"; } catch (en) {}
+                            backup = cs.name; backupId = cs.sequenceID;
+                        }
+                    }
+                }
+            } catch (e0) { backup = ""; }
         }
         var items = {};
         MegaSinc._indexItems(proj.rootItem, items);
+        /* cores por aparelho (rótulo do item do projeto; vale para os clipes colocados) */
+        if (plan.colors) {
+            for (var cid in plan.colors) {
+                if (plan.colors.hasOwnProperty(cid) && items[cid]) {
+                    try { items[cid].setColorLabel(plan.colors[cid]); } catch (ec) {}
+                }
+            }
+        }
         MegaSinc._clearTracks(seq.videoTracks);
         MegaSinc._clearTracks(seq.audioTracks);
         var tracksOk = MegaSinc._ensureTracks(seq, plan.videoTracks, plan.audioTracks + 2);
@@ -276,13 +297,22 @@ MegaSinc.applyTimeline = function (planJson, keepBackup) {
                                         : MegaSinc._find(seq.audioTracks, p.atrack, p.nodeId, p.time);
             if (ti) { try { ti.name = "\u2716 N\u00c3O SINCRONIZADO \u2014 " + p.name; } catch (e2) {} }
         }
-        /* 4) silenciar o áudio das câmeras (blocos de áudio das câmeras) */
-        if (plan.muteCameraAudio) {
-            for (i = 0; i < plan.camAudioTracks && i < seq.audioTracks.numTracks; i++) {
+        /* 4) áudio das câmeras: "kept" (mantido), "muted" (mudo) ou "deleted" (apagado) */
+        var camMode = plan.cameraAudio || (plan.muteCameraAudio ? "muted" : "kept");
+        if (camMode !== "kept") {
+            for (i = Math.min(plan.camAudioTracks, seq.audioTracks.numTracks) - 1; i >= 0; i--) {
                 var cl = seq.audioTracks[i].clips;
-                for (var j = 0; j < cl.numItems; j++) { try { cl[j].disabled = true; } catch (e6) {} }
+                for (var j = cl.numItems - 1; j >= 0; j--) {
+                    try {
+                        if (camMode === "deleted") { cl[j].remove(false, false); }
+                        else { cl[j].disabled = true; }
+                    } catch (e6) {}
+                }
             }
         }
+        /* 4b) cortar o áudio dos gravadores onde não há vídeo (experimental) */
+        var trimmed = null;
+        if (plan.trimAudio) { trimmed = MegaSinc._trimToVideo(seq, plan); }
         /* 5) remover trilhas vazias (câmeras sobem para V1, V2...) */
         var compacted = false;
         try {
@@ -308,7 +338,122 @@ MegaSinc.applyTimeline = function (planJson, keepBackup) {
                 try { m.setColorByIndex(1); } catch (e4) {}
             } catch (e5) {}
         }
-        return MegaSinc.ok({ sequence: seq.name, placed: placed, failed: failed, backup: backup,
-                             tracksOk: tracksOk, mismatches: mismatches, compacted: compacted });
+        return MegaSinc.ok({ sequence: seq.name, sequenceId: seq.sequenceID, placed: placed,
+                             failed: failed, backup: backup, backupId: backupId,
+                             tracksOk: tracksOk, mismatches: mismatches, compacted: compacted,
+                             trimmed: trimmed });
+    } catch (e) { return MegaSinc.fail(e); }
+};
+
+
+/* Intervalos (s) cobertos por vídeo de câmera, unidos. */
+MegaSinc._videoIntervals = function (plan) {
+    var iv = [], i;
+    for (i = 0; i < plan.items.length; i++) {
+        var p = plan.items[i];
+        if (p.kind === "video" && !p.unsynced) { iv.push([p.time, p.time + p.duration]); }
+    }
+    iv.sort(function (a, b) { return a[0] - b[0]; });
+    var out = [];
+    for (i = 0; i < iv.length; i++) {
+        if (out.length && iv[i][0] <= out[out.length - 1][1]) {
+            out[out.length - 1][1] = Math.max(out[out.length - 1][1], iv[i][1]);
+        } else { out.push([iv[i][0], iv[i][1]]); }
+    }
+    return out;
+};
+
+MegaSinc._timecode = function (sec, fps, sep) {
+    var nominal = Math.round(fps);
+    var frames = Math.round(sec * fps);
+    var f = frames % nominal, tot = Math.floor(frames / nominal);
+    var pad = function (n) { return (n < 10 ? "0" : "") + n; };
+    return pad(Math.floor(tot / 3600)) + sep + pad(Math.floor(tot / 60) % 60) + sep + pad(tot % 60) + sep + pad(f);
+};
+
+/* Corta (navalha do QE) o áudio dos gravadores nas bordas dos trechos com vídeo e apaga
+   o que fica fora deles. Devolve quantos pedaços foram removidos (ou null se o QE não
+   permitir nesta versão). */
+MegaSinc._trimToVideo = function (seq, plan) {
+    try {
+        app.enableQE();
+        var qs = qe.project.getActiveSequence();
+        var fps = 1 / seq.getSettings().videoFrameRate.seconds;
+        var iv = MegaSinc._videoIntervals(plan);
+        var limit = plan.unsyncedAt > 0 ? plan.unsyncedAt - 0.01 : 1e12;
+        var removed = 0;
+        for (var t = plan.camAudioTracks; t < seq.audioTracks.numTracks; t++) {
+            var track = seq.audioTracks[t];
+            var cuts = [];
+            for (var j = 0; j < track.clips.numItems; j++) {
+                var c = track.clips[j], s0 = c.start.seconds, s1 = c.end.seconds;
+                if (s0 >= limit) { continue; }
+                for (var k = 0; k < iv.length; k++) {
+                    if (iv[k][0] > s0 + 0.05 && iv[k][0] < s1 - 0.05) { cuts.push(iv[k][0]); }
+                    if (iv[k][1] > s0 + 0.05 && iv[k][1] < s1 - 0.05) { cuts.push(iv[k][1]); }
+                }
+            }
+            var qt = qs.getAudioTrackAt(t);
+            for (var u = 0; u < cuts.length; u++) {
+                var n0 = track.clips.numItems;
+                qt.razor(MegaSinc._timecode(cuts[u], fps, ":"));
+                if (track.clips.numItems === n0) { qt.razor(MegaSinc._timecode(cuts[u], fps, ";")); }
+            }
+            for (var r = track.clips.numItems - 1; r >= 0; r--) {
+                var cc = track.clips[r];
+                var mid = (cc.start.seconds + cc.end.seconds) / 2;
+                if (mid >= limit) { continue; }
+                var inside = false;
+                for (var q = 0; q < iv.length; q++) { if (mid > iv[q][0] && mid < iv[q][1]) { inside = true; } }
+                if (!inside) { try { cc.remove(false, false); removed++; } catch (e1) {} }
+            }
+        }
+        return removed;
+    } catch (e) { return null; }
+};
+
+MegaSinc._seqById = function (id) {
+    for (var i = 0; i < app.project.sequences.numSequences; i++) {
+        if (app.project.sequences[i].sequenceID === id) { return app.project.sequences[i]; }
+    }
+    return null;
+};
+
+MegaSinc.openSequenceById = function (id) {
+    try {
+        var s = MegaSinc._seqById(id);
+        if (!s) { return MegaSinc.fail("Sequência não encontrada."); }
+        app.project.openSequence(id);
+        return MegaSinc.ok({ sequence: s.name });
+    } catch (e) { return MegaSinc.fail(e); }
+};
+
+/* Multicâmera: cria uma sequência com a sincronizada aninhada (cada trilha de vídeo
+   vira um ângulo) e tenta ativar a multicâmera; se a versão do Premiere não permitir
+   por script, basta 1 clique (botão direito › Multicâmera › Ativar). */
+MegaSinc.createMulticam = function (syncedId, name) {
+    try {
+        var src = MegaSinc._seqById(syncedId);
+        if (!src) { return MegaSinc.fail("Sequência sincronizada não encontrada."); }
+        var item = src.projectItem;
+        if (!item) { return MegaSinc.fail("Não encontrei a sequência no projeto."); }
+        var before = {}, i;
+        for (i = 0; i < app.project.sequences.numSequences; i++) { before[app.project.sequences[i].sequenceID] = true; }
+        var bin = item.getBin ? item.getBin() : app.project.rootItem;
+        var made = app.project.createNewSequenceFromClips(name, [item], bin || app.project.rootItem);
+        var seq = null;
+        for (i = 0; i < app.project.sequences.numSequences; i++) {
+            if (!before[app.project.sequences[i].sequenceID]) { seq = app.project.sequences[i]; }
+        }
+        if (!seq && made && made.sequenceID) { seq = made; }
+        if (!seq) { return MegaSinc.fail("O Premiere não criou a sequência multicâmera."); }
+        var enabled = false;
+        try {
+            var nested = seq.videoTracks[0].clips[0];
+            if (nested && nested.setMulticam) { nested.setMulticam(true); enabled = true; }
+            else if (nested && nested.setMultiCam) { nested.setMultiCam(true); enabled = true; }
+        } catch (e2) { enabled = false; }
+        app.project.openSequence(seq.sequenceID);
+        return MegaSinc.ok({ sequence: seq.name, sequenceId: seq.sequenceID, enabled: enabled });
     } catch (e) { return MegaSinc.fail(e); }
 };

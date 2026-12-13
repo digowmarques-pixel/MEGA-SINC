@@ -116,6 +116,57 @@
     };
   }
 
+  /* Roda um subcomando do motor em modo --machine e devolve o evento "result". */
+  function runMachine(command, args, onEvent) {
+    var child = childProcess.spawn(command[0], command.slice(1).concat(args), { windowsHide: true });
+    var cancelled = false;
+    var promise = new Promise(function (resolve, reject) {
+      var buf = "", errTail = "", result = null, engineError = null;
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", function (chunk) {
+        buf += chunk;
+        var lines = buf.split("\n");
+        buf = lines.pop();
+        lines.forEach(function (ln) {
+          ln = ln.trim();
+          if (!ln) { return; }
+          var ev;
+          try { ev = JSON.parse(ln); } catch (e) { return; }
+          if (ev.type === "result") { result = ev; }
+          else if (ev.type === "error") { engineError = ev.msg; }
+          if (onEvent) { onEvent(ev); }
+        });
+      });
+      child.stderr.on("data", function (chunk) { errTail = (errTail + chunk).slice(-4000); });
+      child.on("error", function (e) { reject(new Error("Não foi possível iniciar o Mega Sinc: " + e.message)); });
+      child.on("close", function (code) {
+        if (cancelled) { reject(new Error("Cancelado.")); return; }
+        if (result) { resolve(result); return; }
+        var last = errTail.trim().split("\n").pop() || "";
+        reject(new Error(engineError || last || ("O motor terminou com código " + code)));
+      });
+    });
+    return { promise: promise,
+             cancel: function () { cancelled = true; try { child.kill(); } catch (e) { /* ignora */ } } };
+  }
+
+  /* Análise em segundo plano: prepara o áudio (cache) sem sincronizar. */
+  function runPrepare(command, files, onProgress) {
+    var listFile = path.join(tempDir(), "preparar-" + Date.now() + ".txt");
+    fs.writeFileSync(listFile, files.join("\n"), "utf8");
+    var job = runMachine(command, ["prepare", "--list", listFile, "--machine"], function (ev) {
+      if (ev.type === "progress" && onProgress) { onProgress(ev.f, ev.file); }
+    });
+    job.promise.then(cleanup, cleanup);
+    function cleanup() { try { fs.unlinkSync(listFile); } catch (e) { /* ignora */ } }
+    return job;
+  }
+
+  function cacheInfo(command, clear) {
+    return runMachine(command, ["cache", "--machine"].concat(clear ? ["--clear"] : [])).promise;
+  }
+
   /* Abre o app Mega Sinc com os arquivos (para ajustes manuais e player). */
   function openInApp(command, files) {
     if (IS_MAC) {
@@ -139,8 +190,9 @@
    * trilha de mesmo número — e as trilhas de vídeo vazias são removidas no fim.
    * Não sincronizados vão para o fim, na trilha do seu aparelho, marcados.
    */
-  function buildTimelinePlan(result, items, gap) {
-    gap = gap === undefined ? 2 : gap;
+  function buildTimelinePlan(result, items, gap, opts) {
+    gap = gap === undefined || gap === null ? 2 : gap;
+    opts = opts || {};
     var info = {};
     items.forEach(function (it) { info[keyOf(it.path)] = it; });
     var cam = [], rec = [];
@@ -175,8 +227,16 @@
       var cmp = function (x, y) {
         return x.localeCompare(y, undefined, { numeric: true, sensitivity: "base" });
       };
-      // primeiro os aparelhos com clipes sincronizados, depois os só com falhas
+      // primeiro os aparelhos com clipes sincronizados, depois os só com falhas;
+      // a ordem escolhida pelo usuário no relatório (opts.order) tem prioridade
       var sorted = list.slice(0, nSynced).sort(cmp).concat(list.slice(nSynced).sort(cmp));
+      if (opts.order && opts.order.length) {
+        var pos = function (k) {
+          var i = opts.order.indexOf(k.replace(/#\d+$/, ""));
+          return i < 0 ? 1e6 + sorted.indexOf(k) : i * 100 + (+k.replace(/^.*#/, ""));
+        };
+        sorted.sort(function (x, y) { return pos(x) - pos(y); });
+      }
       return list.map(function (k) { return sorted.indexOf(k); }).concat([sorted]);
     }
     var cm = sortLanes(cam, camSynced), rm = sortLanes(rec, recSynced);
@@ -216,6 +276,23 @@
     plan.audioTracks = a;
     plan.camAudioTracks = camAudio;
     plan.videoNames = cam.map(label);              // depois de remover as trilhas vazias
+    plan.devices = cam.concat(rec).filter(function (k) { return /#0$/.test(k); })
+      .map(function (k) {
+        var video = cam.indexOf(k) >= 0, lane = (video ? cam : rec).indexOf(k);
+        var its = plan.items.filter(function (r) { return r.video === video && r.lane === lane; });
+        var ach = its.reduce(function (m, r) { return Math.max(m, r.ach); }, 0);
+        return { name: label(k), video: video, lane: lane,
+                 atrack: video ? camStart[lane] : recStart[lane], ach: Math.max(1, ach),
+                 synced: its.some(function (r) { return !r.unsynced; }) };
+      });
+    if (opts.colors) {                     // {aparelho: índice de cor do Premiere}
+      plan.colors = {};
+      plan.items.forEach(function (r) {
+        var dev = (r.video ? cam : rec)[r.lane];
+        var c = opts.colors[label(dev.replace(/#\d+$/, "#0"))];
+        if (c !== undefined && c !== null) { plan.colors[r.nodeId] = c; }
+      });
+    }
     plan.audioTrackNames = [];
     cam.forEach(function (k, i) { plan.audioTrackNames[camStart[i]] = label(k); });
     rec.forEach(function (k, i) { plan.audioTrackNames[recStart[i]] = label(k); });
@@ -223,7 +300,8 @@
   }
 
   var api = { findEngine: findEngine, runSync: runSync, openInApp: openInApp,
-              candidates: candidates, buildTimelinePlan: buildTimelinePlan };
+              candidates: candidates, buildTimelinePlan: buildTimelinePlan,
+              runMachine: runMachine, runPrepare: runPrepare, cacheInfo: cacheInfo };
   if (typeof module !== "undefined" && module.exports) { module.exports = api; }
   if (typeof window !== "undefined") { window.MegaSincEngine = api; }
   else { root.MegaSincEngine = api; }

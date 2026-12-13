@@ -64,21 +64,34 @@ Sincronize sem sair do Premiere (2022 ou mais novo, Mac e Windows):
    Windows, o instalador já oferece essa opção). Pela linha de comando:
    `megasinc install-panel`.
 2. Reinicie o Premiere e abra **Janela › Extensões › Mega Sinc**.
-3. Escolha o modo:
-   - **Timeline** (padrão): jogue todos os clipes numa sequência — pode ser tudo numa trilha
-     só — deixe-a aberta e clique em **▶ Sincronizar**. O Mega Sinc reorganiza essa mesma
-     sequência: uma trilha por câmera/gravador, tudo sincronizado; os que não sincronizarem
-     vão para o fim com "✖ NÃO SINCRONIZADO" no nome e um marcador vermelho. Antes de mexer,
-     ele guarda uma cópia da sequência original. Se você já separou as câmeras em trilhas,
-     cada trilha vira um aparelho; senão, os aparelhos são detectados pela pasta/nome.
-   - **Painel Projeto**: selecione os clipes ou as bins (uma bin por câmera vira uma faixa)
-     e o painel cria uma sequência nova numa bin "Mega Sinc".
-4. O relatório mostra os clipes que não sincronizaram em vermelho. **Ajustar no Mega Sinc**
-   abre os mesmos arquivos no app para ajuste manual e conferência com o player.
+3. **Timeline** (padrão): jogue todos os clipes numa sequência — pode ser tudo numa trilha
+   só —, deixe-a aberta e clique no botão grande **SINCRONIZAR**. A mesma sequência é
+   reorganizada: uma trilha por câmera/gravador (câmeras com vários canais ganham um bloco
+   de trilhas de áudio), tudo sincronizado; os que não sincronizarem vão para o fim com ✖ e
+   um marcador vermelho. **Projeto**: selecione clipes/bins no painel Projeto e o painel cria
+   uma sequência nova.
 
-O painel usa o motor do app Mega Sinc instalado no computador (mesmos recursos: áudio,
-timecode, horário das câmeras, drift). Ele é uma extensão CEP em `premiere-panel/`; a
-instalação ativa o carregamento de extensões não assinadas (`PlayerDebugMode`) do Premiere.
+**Análise em segundo plano** — com o painel aberto, o Mega Sinc "ouve" os clipes da sequência
+(ou da seleção) assim que eles aparecem e guarda a análise; quando você clica, a sincronia leva
+segundos. O logo anima enquanto ele ouve.
+
+**Relatório com ajustes ao vivo** (aplicados na hora na sequência):
+- sincronizados / tempo / não sincronizaram (com a lista);
+- áudio das câmeras: **Mantido / Mudo / Apagado**; áudio dos gravadores: **Inteiro / Cortado
+  ao vídeo** (experimental);
+- **Sincronizada / Original** — alterna para a cópia da sequência original guardada antes;
+- **ordem das trilhas** por aparelho (▲▼) e **cor** dos clipes de cada aparelho;
+- **Criar multicâmera** — cria a sequência com a sincronizada aninhada (cada trilha de vídeo é
+  um ângulo) e a abre; se a sua versão não permitir ativar por script, falta 1 clique:
+  botão direito no clipe › Multicâmera › Ativar;
+- **Ajustar no Mega Sinc** abre os mesmos arquivos no app (ajuste manual e player).
+
+**⚙ Configurações** — método (áudio / timecode), guardar a original, análise automática,
+horário das câmeras (opcional), tamanho da análise salva (Limpar) e local do motor.
+
+O painel usa o motor do app Mega Sinc instalado no computador. Ele é uma extensão CEP em
+`premiere-panel/`; a instalação ativa o carregamento de extensões não assinadas
+(`PlayerDebugMode`) do Premiere.
 
 ## Usar a partir do código-fonte
 

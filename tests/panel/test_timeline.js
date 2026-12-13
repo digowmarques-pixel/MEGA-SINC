@@ -15,11 +15,13 @@ for (const sub of ["recorder", "camA", "camB", "other"]) {
 // ------------------------------------------------------ Premiere simulado
 const projectItems = files.map((p, i) => ({
   name: path.basename(p), type: 1, nodeId: "n" + i, getMediaPath: () => p,
+  setColorLabel(c) { this.color = c; },
   isSequence: () => false, isVideo: /\.mov$/i.test(p), duration: 60,
   channels: /\.mov$/i.test(p) ? 4 : 1,
 }));
 function collection(arr) {
-  const c = { get numItems() { return arr.length; }, get numTracks() { return arr.length; } };
+  const c = { get numItems() { return arr.length; }, get numTracks() { return arr.length; },
+              get numSequences() { return arr.length; } };
   return new Proxy(c, { get: (t, k) => (typeof k === "string" && /^\d+$/.test(k) ? arr[+k] : t[k]) });
 }
 let collisions = 0;
@@ -32,7 +34,8 @@ function makeTrack(kind, seqRef) {
       for (const it of tr.items) {
         if (Math.min(it.start.seconds + it.dur, time + dur) - Math.max(it.start.seconds, time) > 0.01) collisions++;
       }
-      const ti = { projectItem: pi, start: { seconds: time }, dur, name: pi.name, disabled: false };
+      const ti = { projectItem: pi, start: { seconds: time }, end: { seconds: time + dur }, dur,
+                   name: pi.name, disabled: false };
       ti.remove = () => { tr.items.splice(tr.items.indexOf(ti), 1); return 0; };
       tr.items.push(ti);
     };
@@ -58,7 +61,10 @@ seq.videoTracks = collection(seq.videoTracksArr);
 seq.audioTracks = collection(seq.audioTracksArr);
 seq.videoTracksArr.push(makeTrack("V", seq));
 for (let i = 0; i < 4; i++) seq.audioTracksArr.push(makeTrack("A", seq));
-seq.clone = () => { seq.cloned = true; return true; };
+const sequences = [seq];
+seq.sequenceID = "s1";
+seq.getSettings = () => ({ videoFrameRate: { seconds: 1 / 25 } });
+seq.clone = () => { seq.cloned = true; sequences.push({ sequenceID: "s2", name: seq.name + " Copy" }); return true; };
 seq.markers = { list: [], createMarker(t) { const m = { t, setColorByIndex() {} }; this.list.push(m); return m; } };
 // usuário jogou tudo em V1/A1, em ordem qualquer
 let t = 0;
@@ -68,9 +74,16 @@ for (const pi of projectItems.slice().reverse()) {
 }
 collisions = 0;
 const root = { type: 3, name: "root", children: collection(projectItems) };
+seq.projectItem = { getBin: () => root };
 const app = {
   version: "25.1", enableQE() {},
-  project: { name: "Job", rootItem: root, activeSequence: seq },
+  project: { name: "Job", rootItem: root, activeSequence: seq, sequences: collection(sequences),
+    openSequence(id) { this.opened = id; },
+    createNewSequenceFromClips(name, its) {
+      const nested = { setMulticam(v) { this.mc = v; } };
+      const ns = { sequenceID: "s3", name, nestedOf: its[0], videoTracks: collection([{ clips: collection([nested]) }]) };
+      sequences.push(ns); this.multicam = ns; return ns;
+    } },
 };
 const qe = { project: { getActiveSequence: () => ({
   addTracks(nv, av, na) {
@@ -79,6 +92,18 @@ const qe = { project: { getActiveSequence: () => ({
   },
   removeEmptyVideoTracks() { for (let i = seq.videoTracksArr.length - 1; i >= 0; i--) if (!seq.videoTracksArr[i].items.length) seq.videoTracksArr.splice(i, 1); },
   removeEmptyAudioTracks() { for (let i = seq.audioTracksArr.length - 1; i >= 0; i--) if (!seq.audioTracksArr[i].items.length) seq.audioTracksArr.splice(i, 1); },
+  getAudioTrackAt(t) { return { razor(tc) {              // navalha: corta o clipe no timecode
+    const [h, m, sec, f] = tc.split(/[:;]/).map(Number);
+    const x = h * 3600 + m * 60 + sec + f / 25;
+    const tr = seq.audioTracksArr[t];
+    const it = tr.items.find((c) => c.start.seconds < x - 1e-6 && c.end.seconds > x + 1e-6);
+    if (!it) return;
+    const b = Object.assign({}, it, { start: { seconds: x }, dur: it.end.seconds - x });
+    b.end = { seconds: it.end.seconds };
+    b.remove = () => { tr.items.splice(tr.items.indexOf(b), 1); return 0; };
+    it.end = { seconds: x }; it.dur = x - it.start.seconds;
+    tr.items.push(b);
+  } }; },
 }) } };
 const ctx = vm.createContext({ app, qe });
 vm.runInContext(fs.readFileSync(__dirname + "/../../premiere-panel/jsx/host.jsx", "utf8"), ctx);
@@ -135,6 +160,35 @@ Engine.runSync({ command: ["python3", "-m", "megasinc"], files: read.items.map((
     for (const it of seq.audioTracksArr[i].items) assert(it.disabled, "áudio da câmera silenciado");
   }
   for (const it of seq.audioTracksArr[8].items) assert(!it.disabled, "gravador ativo");
+  assert.strictEqual(r.backupId, "s2", "cópia identificada");
+  assert(/\(original\)$/.test(sequences[1].name), "cópia renomeada (original)");
+
+  // ---- ajustes ao vivo: reaplica com ordem invertida, cores, áudio da câmera apagado e
+  //      áudio do gravador cortado ao vídeo
+  const devices = plan.devices.map((d) => d.name);
+  assert.deepStrictEqual(devices.filter((n) => /CAM/.test(n)), ["CAMA", "CAMB"]);
+  const plan2 = Engine.buildTimelinePlan(res, read.items, null,
+    { order: ["CAMB", "CAMA"], colors: { CAMA: 5 } });
+  plan2.cameraAudio = "deleted";
+  plan2.trimAudio = true;
+  const r2 = JSON.parse(vm.runInContext(`MegaSinc.applyTimeline(${JSON.stringify(JSON.stringify(plan2))}, false)`, ctx));
+  assert(r2.ok, r2.error);
+  const vOf = (n) => seq.videoTracksArr.findIndex((tr) => tr.items.some((it) => it.projectItem.name === n));
+  assert.strictEqual(vOf("CAMB_0001.mov"), 0, "ordem trocada: CAMB em V1");
+  assert.strictEqual(vOf("CAMA_0001.mov"), 1);
+  assert.strictEqual(projectItems.find((p) => p.name === "CAMA_0001.mov").color, 5, "cor da CAMA");
+  const camAudio = seq.audioTracksArr.flatMap((tr) => tr.items).filter((it) => /CAM/.test(it.projectItem.name));
+  assert.strictEqual(camAudio.length, 0, "áudio das câmeras apagado");
+  const recPieces = seq.audioTracksArr.flatMap((tr) => tr.items).filter((it) => /REC/.test(it.projectItem.name));
+  assert(r2.trimmed >= 2, "pedaços sem vídeo removidos: " + r2.trimmed);
+  const camStart = Math.min(...seq.videoTracksArr.flatMap((tr) => tr.items).filter((it) => !/OUTRO/.test(it.projectItem.name)).map((it) => it.start.seconds));
+  assert(recPieces.every((it) => it.start.seconds >= camStart - 0.05), "gravador começa junto com o vídeo");
+  // ---- Original / Sincronizada e multicâmera
+  assert(JSON.parse(vm.runInContext('MegaSinc.openSequenceById("s2")', ctx)).ok && app.project.opened === "s2");
+  const mc = JSON.parse(vm.runInContext('MegaSinc.createMulticam("s1", "Carnatal multicam")', ctx));
+  assert(mc.ok && mc.enabled && app.project.opened === "s3", JSON.stringify(mc));
+  assert.strictEqual(app.project.multicam.nestedOf, seq.projectItem, "sincronizada aninhada");
+  console.log("ok: ajustes ao vivo (ordem, cor, áudio apagado, corte ao vídeo), original/sincronizada, multicâmera");
   console.log(`ok: ${r.placed} clipes em V1–V${nCam}; câmeras com 4 canais em A1–A4 e A5–A8, gravador em A9; ` +
               `CAMB a ${rel.toFixed(3)} s do gravador; OUTRO marcado no fim; cópia guardada`);
 }).catch((e) => { console.error("FALHOU:", e); process.exit(1); });

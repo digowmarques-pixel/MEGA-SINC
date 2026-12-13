@@ -7,6 +7,7 @@ Exemplos:
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import sys
 import threading
@@ -43,6 +44,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("info", help="mostra onde está o FFmpeg")
     ip = sub.add_parser("install-panel", help="instala o painel do Premiere Pro")
     ip.add_argument("--uninstall", action="store_true", help="remove o painel")
+    pp = sub.add_parser("prepare", help="analisa o áudio em segundo plano (cache)")
+    pp.add_argument("inputs", nargs="*", help="arquivos ou pastas")
+    pp.add_argument("--list", metavar="ARQ.txt", help="um caminho por linha")
+    pp.add_argument("--machine", action="store_true", help="saída JSON por linha")
+    pp.add_argument("--workers", type=int, default=2)
+    cp = sub.add_parser("cache", help="tamanho ou limpeza da análise salva")
+    cp.add_argument("--clear", action="store_true", help="apaga a análise salva")
+    cp.add_argument("--machine", action="store_true", help="saída JSON")
     s = sub.add_parser("sync", help="sincroniza arquivos e exporta")
     s.add_argument("inputs", nargs="*", help="arquivos ou pastas")
     s.add_argument("--list", metavar="ARQ.txt",
@@ -239,9 +248,77 @@ def run_sync(args) -> int:
     return 0 if rep.synced > 0 else 1
 
 
+def _low_priority() -> None:
+    """Análise em segundo plano não deve pesar no Premiere."""
+    try:
+        if sys.platform == "win32":
+            import ctypes
+            ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(),
+                                                    0x4000)      # BELOW_NORMAL
+        else:
+            os.nice(10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def run_prepare(args) -> int:
+    from concurrent.futures import ThreadPoolExecutor
+    from .media import default_cache_dir
+    from .prepare import prepare_clip
+    from .project import Clip, expand_paths
+    _low_priority()
+    paths = list(args.inputs or [])
+    if args.list:
+        with open(args.list, encoding="utf-8-sig") as f:
+            paths += [ln.split("\t")[-1].strip() for ln in f if ln.strip()]
+    files = expand_paths(paths)
+    cache = default_cache_dir()
+    out = _emit if args.machine else (lambda o: print(o.get("msg", o)))
+    done, failed = [0], []
+    lock = threading.Lock()
+
+    def one(path):
+        c = Clip(path=os.path.abspath(path))
+        try:
+            prepare_clip(c, cache)
+        except Exception as e:  # noqa: BLE001
+            failed.append({"path": path, "error": str(e)})
+        with lock:
+            done[0] += 1
+            out({"type": "progress", "f": round(done[0] / max(1, len(files)), 4),
+                 "msg": f"Analisando {done[0]}/{len(files)}", "file": path})
+    with ThreadPoolExecutor(max(1, args.workers)) as ex:
+        list(ex.map(one, files))
+    out({"type": "result", "prepared": len(files) - len(failed), "failed": failed,
+         "msg": f"{len(files) - len(failed)} arquivo(s) prontos"})
+    return 0
+
+
+def run_cache(args) -> int:
+    from .media import default_cache_dir
+    d = default_cache_dir()
+    files = [f for f in d.iterdir() if f.is_file()]
+    if args.clear:
+        for f in files:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        files = [f for f in d.iterdir() if f.is_file()]
+    size = sum(f.stat().st_size for f in files)
+    res = {"type": "result", "bytes": size, "files": len(files), "dir": str(d),
+           "msg": f"Análise salva: {size / 1e6:.1f} MB em {d}"}
+    _emit(res) if args.machine else print(res["msg"])
+    return 0
+
+
 def main(argv=None) -> int:
     ap = build_parser()
     args = ap.parse_args(argv)
+    if args.cmd == "prepare":
+        return run_prepare(args)
+    if args.cmd == "cache":
+        return run_cache(args)
     if args.cmd == "sync":
         return run_sync(args)
     if args.cmd == "info":

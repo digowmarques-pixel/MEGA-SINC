@@ -1,4 +1,4 @@
-## Mega Sinc 1.5.0
+## Mega Sinc 1.6.0
 
 Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 
@@ -7,13 +7,20 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 |---|---|
 | `MegaSinc-macOS-arm64.dmg` | Mac M1, M2, M3, M4 |
 | `MegaSinc-macOS-x86_64.dmg` | Mac Intel |
-| `MegaSinc-Setup-1.5.0.exe` | Windows (instalador) |
+| `MegaSinc-Setup-1.6.0.exe` | Windows (instalador) |
 | `MegaSinc-Windows-x64-portable.zip` | Windows (sem instalar) |
-| `MegaSinc-Premiere-Panel-1.5.0.zip` | Painel do Premiere (instalação manual) |
+| `MegaSinc-Premiere-Panel-1.6.0.zip` | Painel do Premiere (instalação manual) |
 
 ### Primeira abertura
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
+
+### Novidades da 1.6 (painel do Premiere)
+- **Visual compacto**: um botão grande SINCRONIZAR; relatório depois da sincronia; configurações na engrenagem
+- **Análise em segundo plano**: o painel "ouve" os clipes assim que entram na sequência — o clique sincroniza em segundos
+- **Ajustes ao vivo** no relatório: áudio das câmeras (Mantido/Mudo/Apagado), áudio dos gravadores cortado ao vídeo (experimental), Sincronizada/Original, ordem e cor das trilhas por aparelho
+- **Criar multicâmera** com um clique (sequência aninhada; ativa por script quando a versão permitir)
+- Análise salva: ver tamanho e limpar
 
 ### Novidades da 1.5
 - **Sincronia só pelo áudio mais forte**: correspondências fracas (pouca sobreposição, áudio baixo) são aceitas quando a análise fina (GCC-PHAT) confirma o alinhamento
