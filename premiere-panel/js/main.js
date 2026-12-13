@@ -156,6 +156,7 @@
   }
 
   function planFor(result, items) {
+    state.opts.closeGaps = $("gaps").value !== "real";
     var first = Engine.buildTimelinePlan(result, items, null, state.opts);
     var ci = 0, ri = 0;                       // cores padrão para aparelhos novos
     first.devices.forEach(function (d) {
@@ -360,6 +361,7 @@
     state.applying = true;
     $("liveStatus").textContent = "atualizando…";
     store.set("camAudio", $("camAudio").value);
+    store.set("gaps", $("gaps").value);
     state.plan = planFor(state.result, state.resultItems);
     var open = state.syncedId ? host("MegaSinc.openSequenceById(" + q(state.syncedId) + ")") : Promise.resolve();
     open.then(function () {
@@ -439,6 +441,7 @@
     $("seqName").value = "Mega Sinc " + d.toLocaleDateString("pt-BR") + " " +
       String(d.getHours()).padStart(2, "0") + "h" + String(d.getMinutes()).padStart(2, "0");
     $("camAudio").value = store.get("camAudio", "kept");
+    $("gaps").value = store.get("gaps", "closed");
     setMode(store.get("mode", "timeline"));
     refreshEngine();
     $("tabTimeline").addEventListener("click", function () { setMode("timeline"); show("viewMain"); });
@@ -457,6 +460,7 @@
     });
     $("camAudio").addEventListener("change", reapply);
     $("trimAudio").addEventListener("change", reapply);
+    $("gaps").addEventListener("change", reapply);
     $("btnShowSynced").addEventListener("click", function () { showSequence(false); });
     $("btnShowOriginal").addEventListener("click", function () { showSequence(true); });
     $("btnMulticam").addEventListener("click", createMulticam);

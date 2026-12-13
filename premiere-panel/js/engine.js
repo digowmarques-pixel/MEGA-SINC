@@ -213,6 +213,24 @@
       raw.push({ path: t.path, video: !!t.has_video, lane: laneOf(t.track, t.lane, t.has_video),
                  time: t.start, duration: t.duration, unsynced: false });
     });
+    // Espaços vazios fechados: cada grupo de clipes que gravou junto (se sobrepõe no
+    // tempo) é encostado no anterior com um respiro de `gap` segundos. A sincronia
+    // dentro do grupo não muda; só some o tempo em que nenhum aparelho gravava.
+    if (opts.closeGaps && raw.length) {
+      var order = raw.slice().sort(function (x, y) { return x.time - y.time; });
+      var curEnd = -Infinity, outEnd = 0, shift = 0;
+      order.forEach(function (r) {
+        var origEnd = r.time + r.duration;
+        if (r.time > curEnd) {
+          var newStart = curEnd === -Infinity ? 0 : outEnd + Math.min(gap, r.time - curEnd);
+          shift = r.time - newStart;
+        }
+        curEnd = Math.max(curEnd, origEnd);
+        r.time -= shift;
+        outEnd = Math.max(outEnd, r.time + r.duration);
+      });
+      end = outEnd;
+    }
     var unsyncedAt = end > 0 ? end + gap : 0;
     var cursor = unsyncedAt;
     (result.clips || []).forEach(function (c) {
