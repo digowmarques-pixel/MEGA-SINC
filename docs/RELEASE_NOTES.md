@@ -1,4 +1,4 @@
-## Mega Sinc 1.4.0
+## Mega Sinc 1.5.0
 
 Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 
@@ -7,13 +7,20 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 |---|---|
 | `MegaSinc-macOS-arm64.dmg` | Mac M1, M2, M3, M4 |
 | `MegaSinc-macOS-x86_64.dmg` | Mac Intel |
-| `MegaSinc-Setup-1.4.0.exe` | Windows (instalador) |
+| `MegaSinc-Setup-1.5.0.exe` | Windows (instalador) |
 | `MegaSinc-Windows-x64-portable.zip` | Windows (sem instalar) |
-| `MegaSinc-Premiere-Panel-1.4.0.zip` | Painel do Premiere (instalação manual) |
+| `MegaSinc-Premiere-Panel-1.5.0.zip` | Painel do Premiere (instalação manual) |
 
 ### Primeira abertura
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
+
+### Novidades da 1.5
+- **Sincronia só pelo áudio mais forte**: correspondências fracas (pouca sobreposição, áudio baixo) são aceitas quando a análise fina (GCC-PHAT) confirma o alinhamento
+- **Grupos isolados**: pares/grupos que sincronizam entre si, mas não têm áudio em comum com o resto, vão para a timeline em blocos separados ("bloco 2", "bloco 3"…), já sincronizados — em vez de ficarem vermelhos
+- **Painel (modo Timeline)**: câmeras com vários canais de áudio (ex.: 4 canais) ganham um bloco de trilhas próprio (CAM 01 em V1/A1–A4, CAM 02 em V2/A5–A8, gravador depois); conferência de trilha ao final; aparelhos em ordem de nome
+- Horário das câmeras agora é opcional e desligado por padrão no painel
+- Corrigidos acentos quebrados no relatório do painel no Windows
 
 ### Novidades da 1.4
 - **Painel do Premiere — modo Timeline**: jogue todos os clipes numa sequência, clique em Sincronizar e o Mega Sinc reorganiza essa mesma sequência (uma trilha por câmera/gravador, tudo sincronizado, sem duplicar clipes no projeto)

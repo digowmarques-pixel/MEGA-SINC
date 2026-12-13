@@ -132,55 +132,93 @@
   /*
    * Modo timeline: transforma o resultado do motor num plano de montagem.
    *   result  objeto "result" do motor (tracks, timeline, clips)
-   *   items   clipes lidos da sequência: [{path, nodeId, name}]
-   * Câmeras ocupam V1..Vn e A1..An (o áudio vinculado vai para a trilha de mesmo
-   * número); gravadores vêm depois, em A(n+1)... Não sincronizados vão para o fim,
-   * na trilha do seu aparelho, marcados.
+   *   items   clipes lidos da sequência: [{path, nodeId, name, ach}]
+   *           (ach = trilhas de áudio que o clipe ocupa no Premiere, ex.: 4 canais = 4)
+   * Cada câmera/gravador ganha um bloco de trilhas de áudio do tamanho do seu maior
+   * clipe. O vídeo da câmera vai para V(início do bloco) — o Premiere põe o áudio na
+   * trilha de mesmo número — e as trilhas de vídeo vazias são removidas no fim.
+   * Não sincronizados vão para o fim, na trilha do seu aparelho, marcados.
    */
   function buildTimelinePlan(result, items, gap) {
     gap = gap === undefined ? 2 : gap;
-    var node = {}, name = {};
-    items.forEach(function (it) { node[keyOf(it.path)] = it.nodeId; name[keyOf(it.path)] = it.name; });
+    var info = {};
+    items.forEach(function (it) { info[keyOf(it.path)] = it; });
     var cam = [], rec = [];
     (result.tracks || []).forEach(function (t) {
       for (var l = 0; l < t.lanes; l++) { (t.is_video ? cam : rec).push(t.name + "#" + l); }
     });
+    var camSynced = cam.length, recSynced = rec.length;   // aparelhos com algo sincronizado
     function laneOf(track, lane, isVideo) {
       var key = track + "#" + lane, list = isVideo ? cam : rec;
       var i = list.indexOf(key);
       if (i < 0) { list.push(key); i = list.length - 1; }
       return i;
     }
-    var plan = { items: [], missing: [] };
+    var raw = [];
     var end = 0;
     (result.timeline || []).forEach(function (t) {
       end = Math.max(end, t.start + t.duration);
-      plan.items.push({ path: t.path, nodeId: node[keyOf(t.path)], name: name[keyOf(t.path)] || "",
-                        video: !!t.has_video, lane: laneOf(t.track, t.lane, t.has_video),
-                        time: t.start, duration: t.duration, unsynced: false });
+      raw.push({ path: t.path, video: !!t.has_video, lane: laneOf(t.track, t.lane, t.has_video),
+                 time: t.start, duration: t.duration, unsynced: false });
     });
-    plan.unsyncedAt = end > 0 ? end + gap : 0;
-    var cursor = plan.unsyncedAt;
+    var unsyncedAt = end > 0 ? end + gap : 0;
+    var cursor = unsyncedAt;
     (result.clips || []).forEach(function (c) {
       if (c.synced) { return; }
-      plan.items.push({ path: c.path, nodeId: node[keyOf(c.path)], name: c.name, video: !!c.has_video,
-                        lane: laneOf(c.track, 0, c.has_video), time: cursor,
-                        duration: c.duration || 1, unsynced: true, message: c.message || c.status });
+      raw.push({ path: c.path, video: !!c.has_video, lane: laneOf(c.track, 0, c.has_video),
+                 time: cursor, duration: c.duration || 1, unsynced: true,
+                 message: c.message || c.status, name: c.name });
       cursor += (c.duration || 1) + gap;
     });
-    // índices finais das trilhas do Premiere
-    plan.items.forEach(function (it) {
-      if (it.video) { it.kind = "video"; it.track = it.lane; }
-      else { it.kind = "audio"; it.track = cam.length + it.lane; }
+    // câmeras e gravadores em ordem de nome (CAM 01, CAM 02...), sub-faixas juntas
+    function sortLanes(list, nSynced) {
+      var cmp = function (x, y) {
+        return x.localeCompare(y, undefined, { numeric: true, sensitivity: "base" });
+      };
+      // primeiro os aparelhos com clipes sincronizados, depois os só com falhas
+      var sorted = list.slice(0, nSynced).sort(cmp).concat(list.slice(nSynced).sort(cmp));
+      return list.map(function (k) { return sorted.indexOf(k); }).concat([sorted]);
+    }
+    var cm = sortLanes(cam, camSynced), rm = sortLanes(rec, recSynced);
+    raw.forEach(function (r) { r.lane = (r.video ? cm : rm)[r.lane]; });
+    cam = cm[cm.length - 1];
+    rec = rm[rm.length - 1];
+    var plan = { items: [], missing: [], unsyncedAt: unsyncedAt };
+    raw.forEach(function (r) {
+      var it = info[keyOf(r.path)];
+      if (!it) { plan.missing.push(r.path); return; }
+      r.nodeId = it.nodeId;
+      r.name = it.name || r.name || "";
+      r.ach = it.ach === undefined ? 1 : it.ach;
+      plan.items.push(r);
     });
-    plan.missing = plan.items.filter(function (it) { return !it.nodeId; }).map(function (it) { return it.path; });
-    plan.items = plan.items.filter(function (it) { return !!it.nodeId; });
-    plan.videoTracks = cam.length;
-    plan.audioTracks = cam.length + rec.length;
-    plan.videoNames = cam.map(function (k) { return k.replace(/#0$/, "").replace(/#(\d+)$/, function (m, n) { return " (" + (+n + 1) + ")"; }); });
-    plan.audioNames = plan.videoNames.concat(rec.map(function (k) {
+    // tamanho do bloco de áudio de cada câmera/gravador
+    function blocks(list, isVideo) {
+      return list.map(function (key, lane) {
+        var n = 0;
+        plan.items.forEach(function (r) { if (r.video === isVideo && r.lane === lane) { n = Math.max(n, r.ach); } });
+        return Math.max(1, n);
+      });
+    }
+    var camBlocks = blocks(cam, true), recBlocks = blocks(rec, false);
+    var camStart = [], recStart = [], a = 0;
+    camBlocks.forEach(function (b) { camStart.push(a); a += b; });
+    var camAudio = a;
+    recBlocks.forEach(function (b) { recStart.push(a); a += b; });
+    plan.items.forEach(function (r) {
+      if (r.video) { r.kind = "video"; r.atrack = camStart[r.lane]; r.track = camStart[r.lane]; }
+      else { r.kind = "audio"; r.atrack = recStart[r.lane]; r.track = r.atrack; }
+    });
+    function label(k) {
       return k.replace(/#0$/, "").replace(/#(\d+)$/, function (m, n) { return " (" + (+n + 1) + ")"; });
-    }));
+    }
+    plan.videoTracks = camStart.length ? camStart[camStart.length - 1] + 1 : 0;
+    plan.audioTracks = a;
+    plan.camAudioTracks = camAudio;
+    plan.videoNames = cam.map(label);              // depois de remover as trilhas vazias
+    plan.audioTrackNames = [];
+    cam.forEach(function (k, i) { plan.audioTrackNames[camStart[i]] = label(k); });
+    rec.forEach(function (k, i) { plan.audioTrackNames[recStart[i]] = label(k); });
     return plan;
   }
 

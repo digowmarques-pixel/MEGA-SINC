@@ -215,9 +215,14 @@
     } else {
       s.className = "summary ok";
       s.textContent = "✔ " + res.synced + "/" + res.total + " clipes sincronizados" + where +
-        (est.length ? " (" + est.length + " pelo horário)" : "");
+        (est.length ? " (" + est.length + " em blocos separados — sem áudio em comum com o resto)" : "");
     }
     if (imp.backup) { s.textContent += " · cópia guardada: “" + imp.backup + "”"; }
+    if (imp.mismatches && imp.mismatches.length) {
+      s.className = "summary fail";
+      s.textContent += " · ✖ " + imp.mismatches.length + " clipe(s) fora da trilha esperada: " +
+        imp.mismatches.slice(0, 3).join("; ") + (imp.mismatches.length > 3 ? "…" : "");
+    }
     if (imp.failed && imp.failed.length) {
       s.className = "summary fail";
       s.textContent += " · ✖ " + imp.failed.length + " clipe(s) não puderam ser colocados na timeline";
@@ -229,8 +234,10 @@
       var li = document.createElement("li");
       li.className = !c.synced ? "bad" : (c.estimated ? "est" : "ok");
       var icon = !c.synced ? "✖" : (c.estimated ? "◩" : "✔");
+      var blk = /^bloco \d+/.exec(c.message || "");
       var meta = !c.synced ? (c.message || c.status) :
-        (c.track + " · " + formatTime(c.position) + (c.estimated ? " · pelo horário" : ""));
+        (c.track + " · " + formatTime(c.position) +
+         (c.estimated ? (blk ? " · " + blk[0] + " (separado)" : " · pelo horário") : ""));
       li.innerHTML = "<span class='icon'>" + icon + "</span><span class='name'>" + escapeHtml(c.name) +
         "</span><span class='meta'>" + escapeHtml(meta) + "</span>";
       li.title = c.path + (c.message ? "\n" + c.message : "");
@@ -268,7 +275,7 @@
     $("method").value = store.get("method", "audio");
     $("mute").checked = store.get("mute", "0") === "1";
     $("unsynced").checked = store.get("unsynced", "1") === "1";
-    $("clock").checked = store.get("clock", "1") === "1";
+    $("clock").checked = store.get("clock", "0") === "1";
     $("backup").checked = store.get("backup", "1") === "1";
     var d = new Date();
     $("seqName").value = "Mega Sinc " + d.toLocaleDateString("pt-BR") + " " +

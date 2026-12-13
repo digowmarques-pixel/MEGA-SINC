@@ -299,3 +299,34 @@ def test_panel_install(tmp_path):
     assert (dest / "jsx" / "host.jsx").is_file() and (dest / "js" / "engine.js").is_file()
     ET.parse(dest / "CSXS" / "manifest.xml")
     assert uninstall_panel(tmp_path) and not dest.exists()
+
+
+def test_two_cameras_audio_only_blocks(tmp_path):
+    """Só áudio (sem horário): pares/grupos sincronizados entre si vão em blocos
+    separados; dentro de cada bloco a sincronia tem que estar exata."""
+    import re
+    from make_event_media import main as make_event
+    truth = make_event(str(tmp_path / "ev"), total=900.0, seed=11, video=False)
+    p = Project()
+    p.add_paths([str(tmp_path / "ev" / "P"), str(tmp_path / "ev" / "Q")])
+    SyncEngine(p, SyncOptions(cache_dir=tmp_path / "cache", timeline_clock="reference",
+                              use_clock=False)).run()
+    clips = {f"{Path(c.path).parent.name}/{c.name}": c for c in p.all_clips()}
+    synced = {k: c for k, c in clips.items() if c.is_synced}
+    assert len(synced) >= 0.6 * len(clips)
+    block = {k: (re.match(r"bloco (\d+)", c.message).group(1)
+                 if re.match(r"bloco (\d+)", c.message) else "1") for k, c in synced.items()}
+    checked = 0
+    for a in synced:
+        for b in synced:
+            ta, tb = truth[a], truth[b]
+            ov = min(ta["start"] + ta["dur"], tb["start"] + tb["dur"]) - \
+                max(ta["start"], tb["start"])
+            if a < b and block[a] == block[b] and ov > 0.5:
+                err = (synced[b].placement() - synced[a].placement()) - (tb["start"] - ta["start"])
+                assert abs(err) < 0.02, (a, b, err)
+                checked += 1
+    assert checked >= 4
+    for t in p.tracks:           # blocos não podem sobrepor clipes da mesma câmera
+        s = sorted((c.placement(), c.placement() + c.duration) for c in t.clips if c.is_synced)
+        assert all(b0 >= a1 - 1.0 for (a0, a1), (b0, b1) in zip(s, s[1:]))

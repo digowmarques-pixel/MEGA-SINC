@@ -125,21 +125,34 @@ MegaSinc.readTimeline = function () {
     try {
         var seq = app.project ? app.project.activeSequence : null;
         if (!seq) { return MegaSinc.fail("Abra a sequência com os clipes (jogue todos na timeline)."); }
-        var out = [], seen = {};
+        var out = [], byPath = {}, achTracks = {};
+        var i, j;
+        /* quantas trilhas de áudio cada arquivo ocupa (ex.: câmera com 4 canais = 4) */
+        for (i = 0; i < seq.audioTracks.numTracks; i++) {
+            var ac = seq.audioTracks[i].clips;
+            for (j = 0; j < ac.numItems; j++) {
+                var api = ac[j].projectItem;
+                if (!api) { continue; }
+                var set = achTracks[api.nodeId] || (achTracks[api.nodeId] = {});
+                set[i] = true;
+            }
+        }
         var kinds = [["V", seq.videoTracks], ["A", seq.audioTracks]];
         for (var k = 0; k < kinds.length; k++) {
             var tracks = kinds[k][1];
-            for (var i = 0; i < tracks.numTracks; i++) {
+            for (i = 0; i < tracks.numTracks; i++) {
                 var clips = tracks[i].clips;
-                for (var j = 0; j < clips.numItems; j++) {
+                for (j = 0; j < clips.numItems; j++) {
                     var pi = clips[j].projectItem;
                     if (!pi) { continue; }
                     var path = "";
                     try { path = pi.getMediaPath(); } catch (e1) { path = ""; }
-                    if (!path || seen[path]) { continue; }
-                    seen[path] = true;
+                    if (!path || byPath[path]) { continue; }
+                    var n = 0;
+                    for (var t in (achTracks[pi.nodeId] || {})) { n++; }
+                    byPath[path] = true;
                     out.push({ name: pi.name, path: path, nodeId: pi.nodeId,
-                               track: kinds[k][0] + (i + 1) });
+                               track: kinds[k][0] + (i + 1), ach: n });
                 }
             }
         }
@@ -190,7 +203,25 @@ MegaSinc._findPlaced = function (track, nodeId, time) {
     return null;
 };
 
-/* Reorganiza a sequência ativa segundo o plano do painel (JSON). */
+MegaSinc._find = function (tracks, idx, nodeId, time) {
+    if (idx >= tracks.numTracks) { return null; }
+    return MegaSinc._findPlaced(tracks[idx], nodeId, time);
+};
+
+MegaSinc._whereIs = function (tracks, nodeId, time) {
+    for (var i = 0; i < tracks.numTracks; i++) {
+        if (MegaSinc._findPlaced(tracks[i], nodeId, time)) { return i; }
+    }
+    return -1;
+};
+
+/*
+ * Reorganiza a sequência ativa segundo o plano do painel (JSON).
+ * O Premiere coloca o áudio de um clipe na trilha de áudio de mesmo número da trilha
+ * de vídeo, um canal por trilha. Por isso cada câmera k vai para V(a) com a = 1ª
+ * trilha do seu bloco de áudio; no fim as trilhas de vídeo vazias são removidas
+ * (a câmera 2 sobe de V5 para V2, com o áudio em A5–A8).
+ */
 MegaSinc.applyTimeline = function (planJson, keepBackup) {
     try {
         var plan = eval("(" + planJson + ")");
@@ -205,47 +236,79 @@ MegaSinc.applyTimeline = function (planJson, keepBackup) {
         MegaSinc._indexItems(proj.rootItem, items);
         MegaSinc._clearTracks(seq.videoTracks);
         MegaSinc._clearTracks(seq.audioTracks);
-        var tracksOk = MegaSinc._ensureTracks(seq, plan.videoTracks, plan.audioTracks);
-        var placed = 0, failed = [], i;
+        var tracksOk = MegaSinc._ensureTracks(seq, plan.videoTracks, plan.audioTracks + 2);
+        var placed = 0, failed = [], mismatches = [], i, p, pi;
+        /* 1) vídeo (o áudio vinculado vai junto para A(mesmo número)) */
         for (i = 0; i < plan.items.length; i++) {
-            var p = plan.items[i];
-            var pi = items[p.nodeId];
+            p = plan.items[i];
+            pi = items[p.nodeId];
+            if (!pi) { failed.push(p.name); continue; }
             var tracks = p.kind === "video" ? seq.videoTracks : seq.audioTracks;
-            if (!pi || p.track >= tracks.numTracks) { failed.push(p.name); continue; }
-            try {
-                tracks[p.track].overwriteClip(pi, p.time);
-                placed++;
-                if (p.unsynced) {
-                    var ti = MegaSinc._findPlaced(tracks[p.track], p.nodeId, p.time);
-                    if (ti) { try { ti.name = "✖ NÃO SINCRONIZADO — " + p.name; } catch (e2) {} }
-                }
-            } catch (e1) { failed.push(p.name); }
+            var idx = p.kind === "video" ? p.track : p.atrack;
+            if (idx >= tracks.numTracks) { failed.push(p.name); continue; }
+            try { tracks[idx].overwriteClip(pi, p.time); placed++; }
+            catch (e1) { failed.push(p.name); }
         }
-        /* silenciar o áudio das câmeras: desativa os clipes de A1..An (n = câmeras) */
+        /* 2) conferência: cada clipe na trilha e no tempo planejados */
+        for (i = 0; i < plan.items.length; i++) {
+            p = plan.items[i];
+            if (!items[p.nodeId]) { continue; }
+            if (p.kind === "video") {
+                if (!MegaSinc._find(seq.videoTracks, p.track, p.nodeId, p.time)) {
+                    mismatches.push(p.name + ": vídeo em V" + (MegaSinc._whereIs(seq.videoTracks, p.nodeId, p.time) + 1) +
+                                    " (esperado V" + (p.track + 1) + ")");
+                } else if (p.ach > 0 && !MegaSinc._find(seq.audioTracks, p.atrack, p.nodeId, p.time)) {
+                    mismatches.push(p.name + ": áudio em A" + (MegaSinc._whereIs(seq.audioTracks, p.nodeId, p.time) + 1) +
+                                    " (esperado A" + (p.atrack + 1) + ")");
+                }
+            } else if (!MegaSinc._find(seq.audioTracks, p.atrack, p.nodeId, p.time)) {
+                mismatches.push(p.name + ": áudio em A" + (MegaSinc._whereIs(seq.audioTracks, p.nodeId, p.time) + 1) +
+                                " (esperado A" + (p.atrack + 1) + ")");
+            }
+        }
+        /* 3) marcar os não sincronizados */
+        var unsynced = 0;
+        for (i = 0; i < plan.items.length; i++) {
+            p = plan.items[i];
+            if (!p.unsynced) { continue; }
+            unsynced++;
+            var ti = p.kind === "video" ? MegaSinc._find(seq.videoTracks, p.track, p.nodeId, p.time)
+                                        : MegaSinc._find(seq.audioTracks, p.atrack, p.nodeId, p.time);
+            if (ti) { try { ti.name = "\u2716 N\u00c3O SINCRONIZADO \u2014 " + p.name; } catch (e2) {} }
+        }
+        /* 4) silenciar o áudio das câmeras (blocos de áudio das câmeras) */
         if (plan.muteCameraAudio) {
-            for (i = 0; i < plan.videoTracks && i < seq.audioTracks.numTracks; i++) {
+            for (i = 0; i < plan.camAudioTracks && i < seq.audioTracks.numTracks; i++) {
                 var cl = seq.audioTracks[i].clips;
                 for (var j = 0; j < cl.numItems; j++) { try { cl[j].disabled = true; } catch (e6) {} }
             }
         }
-        /* nomes das trilhas (quando a versão do Premiere permite) */
-        var names = [[seq.videoTracks, plan.videoNames || []], [seq.audioTracks, plan.audioNames || []]];
-        for (i = 0; i < names.length; i++) {
-            for (var k = 0; k < names[i][1].length && k < names[i][0].numTracks; k++) {
-                try { names[i][0][k].name = names[i][1][k]; } catch (e3) {}
-            }
+        /* 5) remover trilhas vazias (câmeras sobem para V1, V2...) */
+        var compacted = false;
+        try {
+            app.enableQE();
+            var qs = qe.project.getActiveSequence();
+            qs.removeEmptyVideoTracks();
+            qs.removeEmptyAudioTracks();
+            compacted = true;
+        } catch (e7) { compacted = false; }
+        /* 6) nomes das trilhas (quando a versão do Premiere permite) */
+        var vn = plan.videoNames || [], an = plan.audioTrackNames || [];
+        for (i = 0; i < vn.length && i < seq.videoTracks.numTracks; i++) {
+            try { seq.videoTracks[i].name = vn[i]; } catch (e3) {}
         }
-        var unsynced = 0;
-        for (i = 0; i < plan.items.length; i++) { if (plan.items[i].unsynced) { unsynced++; } }
+        for (i = 0; i < an.length && i < seq.audioTracks.numTracks; i++) {
+            try { if (an[i]) { seq.audioTracks[i].name = an[i]; } } catch (e8) {}
+        }
         if (unsynced && plan.unsyncedAt > 0) {
             try {
                 var m = seq.markers.createMarker(plan.unsyncedAt);
-                m.name = "✖ Não sincronizados (" + unsynced + ")";
-                m.comments = "Clipes que o Mega Sinc não conseguiu sincronizar.";
+                m.name = "\u2716 N\u00e3o sincronizados (" + unsynced + ")";
+                m.comments = "Clipes que o Mega Sinc n\u00e3o conseguiu sincronizar.";
                 try { m.setColorByIndex(1); } catch (e4) {}
             } catch (e5) {}
         }
         return MegaSinc.ok({ sequence: seq.name, placed: placed, failed: failed, backup: backup,
-                             tracksOk: tracksOk });
+                             tracksOk: tracksOk, mismatches: mismatches, compacted: compacted });
     } catch (e) { return MegaSinc.fail(e); }
 };

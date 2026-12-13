@@ -42,6 +42,10 @@ class SyncOptions:
     use_clock: bool = True          # usar o horário de gravação das câmeras
     guided_score: float = 6.0       # limiar da busca guiada (janela estreita)
     clock_tolerance: float = 3.0    # s: diferença aceita entre relógio e áudio
+    weak_score: float = 5.0         # picos entre este valor e min_score passam por
+    weak_ratio: float = 1.08        # verificação fina antes de serem aceitos
+    weak_per_clip: int = 4          # máximo de candidatos fracos verificados por clipe
+    place_isolated: bool = True     # sem relógio: grupos isolados em blocos separados
     workers: int = max(2, min(8, os.cpu_count() or 4))
     cache_dir: Optional[Path] = None
 
@@ -58,6 +62,7 @@ class Edge:
     drift: float = 0.0    # tau_i = L0 + (1+drift) tau_j
     drift_ok: bool = False
     refined: bool = False
+    weak: bool = False    # pico fraco, aceito só após confirmação fina (GCC-PHAT)
 
     @property
     def l0(self) -> float:
@@ -67,7 +72,7 @@ class Edge:
         k = 1.0 + self.drift
         t_ref_i = self.t_ref + self.lag
         return Edge(self.j, self.i, -self.lag, t_ref_i, self.score, self.ratio,
-                    self.overlap, 1.0 / k - 1.0, self.drift_ok, self.refined)
+                    self.overlap, 1.0 / k - 1.0, self.drift_ok, self.refined, self.weak)
 
 
 @dataclass
@@ -176,6 +181,8 @@ class SyncEngine:
                 c.message = "nenhuma correspondência encontrada"
         elif self.opt.use_clock:
             self._clock_pass(usable, track_idx)
+        if solution is not None and self.opt.place_isolated:
+            self._isolated_pass(usable, track_idx)
 
     # ------------------------------------------------------------------
     @staticmethod
@@ -298,6 +305,7 @@ class SyncEngine:
     # ------------------------------------------------------------------
     def _coarse_all(self, usable: list[Clip], pairs, p0: float, p1: float) -> list[Edge]:
         edges: list[Edge] = []
+        weak: list[Edge] = []
         if not pairs:
             return edges
         self.progress(p0, f"Comparando {len(pairs)} pares de clipes…")
@@ -315,17 +323,53 @@ class SyncEngine:
                         ff.cancel()
                     raise Cancelled()
                 (a, b), m = f.result()
-                if m and m.score >= self.opt.min_score and m.ratio >= self.opt.min_ratio:
+                if m and m.score >= self.opt.weak_score and m.ratio >= self.opt.weak_ratio:
                     la = usable[a].duration
                     t0 = max(0.0, m.lag)
                     t1 = min(la, m.lag + usable[b].duration)
-                    edges.append(Edge(a, b, m.lag, (t0 + t1) / 2 - m.lag, m.score, m.ratio,
-                                      m.overlap))
+                    e = Edge(a, b, m.lag, (t0 + t1) / 2 - m.lag, m.score, m.ratio, m.overlap)
+                    if m.score >= self.opt.min_score and m.ratio >= self.opt.min_ratio:
+                        edges.append(e)
+                    else:
+                        e.weak = True
+                        weak.append(e)
                 if k % 10 == 0 or k == len(futs) - 1:
                     self.progress(p0 + (p1 - p0) * (k + 1) / len(futs),
                                   f"Comparando pares ({k + 1}/{len(futs)})")
         self.log(f"{len(edges)} correspondências candidatas em {len(pairs)} pares.")
+        if weak:
+            edges += self._verify_weak(usable, weak)
         return edges
+
+    def _verify_weak(self, usable: list[Clip], weak: list[Edge]) -> list[Edge]:
+        """Picos fracos (pouca sobreposição, áudio baixo) só entram se a GCC-PHAT
+        confirmar o alinhamento exato em várias janelas."""
+        per_clip: dict[int, int] = defaultdict(int)
+        chosen = []
+        for e in sorted(weak, key=lambda e: -e.score):
+            if per_clip[e.i] < self.opt.weak_per_clip and per_clip[e.j] < self.opt.weak_per_clip:
+                per_clip[e.i] += 1
+                per_clip[e.j] += 1
+                chosen.append(e)
+        self.progress(0.78, f"Conferindo {len(chosen)} correspondências fracas…")
+
+        def work(e: Edge):
+            return e, refine_match(self.pcm[usable[e.i].uid], self.pcm[usable[e.j].uid], e.lag)
+
+        ok = []
+        with ThreadPoolExecutor(self.opt.workers) as ex:
+            for e, fm in ex.map(work, chosen):
+                self.check()
+                if fm is None or abs(fm.lag - e.lag) > 0.15:
+                    continue
+                if (fm.windows >= 3 and fm.quality >= 7.0) or (fm.windows >= 2 and fm.quality >= 10.0):
+                    e.lag, e.t_ref = fm.lag, fm.t_ref
+                    e.drift, e.drift_ok, e.refined = fm.drift, fm.drift_ok, True
+                    ok.append(e)
+        if ok:
+            self.log(f"{len(ok)} de {len(chosen)} correspondências fracas confirmadas pela "
+                     "análise fina.")
+        return ok
 
     # ------------------------------------------------------------------
     def _spanning_forest(self, n: int, edges: list[Edge]) -> list[Edge]:
@@ -344,7 +388,8 @@ class SyncEngine:
 
         tree = []
         rejected = 0
-        for e in sorted(edges, key=lambda e: (e.refined, e.drift_ok, e.score), reverse=True):
+        for e in sorted(edges, key=lambda e: (e.refined, not e.weak, e.drift_ok, e.score),
+                        reverse=True):
             ri, rj = find(e.i), find(e.j)
             if ri == rj:
                 continue
@@ -755,6 +800,35 @@ class SyncEngine:
         if placed_guided or placed_groups or placed_clock:
             self.log(f"Horário das câmeras: {placed_guided} pela busca guiada, "
                      f"{placed_groups} em grupos isolados, {placed_clock} sem áudio em comum.")
+
+    def _isolated_pass(self, usable: list[Clip], tidx) -> None:
+        """Grupos que sincronizaram entre si pelo áudio mas não têm áudio em comum com o
+        restante: vão para a timeline em blocos separados depois do grupo principal,
+        mantendo a sincronia interna, na ordem dos nomes dos arquivos."""
+        groups = [(mem, gpos) for mem, gpos in getattr(self, "_side_groups", [])
+                  if not any(usable[m].is_synced for m in mem)]
+        if not groups:
+            return
+        rank: dict[int, float] = {}
+        for t in set(tidx.values()):
+            names = sorted((usable[k].name.lower(), k) for k in range(len(usable))
+                           if tidx[usable[k].uid] == t)
+            for r, (_n, k) in enumerate(names):
+                rank[k] = r / max(1, len(names))
+        groups.sort(key=lambda g: min(rank.get(m, 1.0) for m in g[0]))
+        synced = [c for c in usable if c.is_synced]
+        cursor = max((self._pcm_start(c) + c.duration for c in synced), default=0.0) + 10.0
+        placed = 0
+        for gi, (mem, gpos) in enumerate(groups, start=2):
+            base = min(gpos[m] for m in mem)
+            for m in mem:
+                self._place(usable[m], cursor + gpos[m] - base,
+                            f"bloco {gi}: sincronizado com o seu grupo, sem áudio em comum com "
+                            "o restante", True)
+                placed += 1
+            cursor += max(gpos[m] - base + usable[m].duration for m in mem) + 10.0
+        self.log(f"{len(groups)} grupo(s) isolado(s) ({placed} clipes) colocados em blocos "
+                 "separados, sincronizados entre si.")
 
     def _check_overlaps(self, rep: SyncReport) -> None:
         for t in self.project.tracks:

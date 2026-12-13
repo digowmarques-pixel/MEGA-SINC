@@ -653,7 +653,8 @@ class MainWindow(QMainWindow):
                               ok=False)
         elif synced:
             est = sum(1 for c in synced if c.estimated)
-            extra = f" ({est} sem áudio em comum, posicionados pelo horário)" if est else ""
+            extra = (f" ({est} sem áudio em comum com o resto: em blocos separados ou pelo "
+                     "horário — listrados)") if est else ""
             self.strip.result(f"✔ {len(synced)}/{len(clips)} clipes sincronizados{extra}",
                               ok=True)
         else:

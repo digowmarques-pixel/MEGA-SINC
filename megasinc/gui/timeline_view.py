@@ -406,7 +406,8 @@ class TimelineCanvas(QWidget):
 
         # texto: nome | duração | estado
         if rect.width() > 40:
-            state = {Status.SYNCED: "pelo horário" if c.estimated else "sincronizado",
+            blk = c.message.split(":")[0] if c.message.startswith("bloco ") else ""
+            state = {Status.SYNCED: (blk or "pelo horário") if c.estimated else "sincronizado",
                      Status.REFERENCE: "★ referência",
                      Status.UNSYNCED: "✖ não sincronizado", Status.ERROR: "✖ erro"}.get(c.status)
             if state is None:

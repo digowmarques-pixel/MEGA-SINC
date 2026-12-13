@@ -16,6 +16,7 @@ for (const sub of ["recorder", "camA", "camB", "other"]) {
 const projectItems = files.map((p, i) => ({
   name: path.basename(p), type: 1, nodeId: "n" + i, getMediaPath: () => p,
   isSequence: () => false, isVideo: /\.mov$/i.test(p), duration: 60,
+  channels: /\.mov$/i.test(p) ? 4 : 1,
 }));
 function collection(arr) {
   const c = { get numItems() { return arr.length; }, get numTracks() { return arr.length; } };
@@ -35,10 +36,19 @@ function makeTrack(kind, seqRef) {
       ti.remove = () => { tr.items.splice(tr.items.indexOf(ti), 1); return 0; };
       tr.items.push(ti);
     };
-    place(track);
-    if (kind === "V" && pi.isVideo) {           // áudio vinculado vai para a trilha de mesmo número
-      const at = seqRef.audioTracks[seqRef.videoTracksArr.indexOf(track)];
-      if (at) place(at);
+    if (kind === "V") {
+      place(track);
+      // regra do Premiere: áudio vinculado começa na trilha de áudio de mesmo número,
+      // um canal por trilha
+      const k = seqRef.videoTracksArr.indexOf(track);
+      for (let c = 0; c < pi.channels; c++) {
+        const at = seqRef.audioTracksArr[k + c];
+        if (!at) throw new Error("faltam trilhas de áudio para " + pi.name);
+        place(at);
+      }
+    } else {
+      const k = seqRef.audioTracksArr.indexOf(track);
+      for (let c = 0; c < pi.channels; c++) place(seqRef.audioTracksArr[k + c]);
     }
   };
   return track;
@@ -47,7 +57,7 @@ const seq = { name: "Carnatal", videoTracksArr: [], audioTracksArr: [], cloned: 
 seq.videoTracks = collection(seq.videoTracksArr);
 seq.audioTracks = collection(seq.audioTracksArr);
 seq.videoTracksArr.push(makeTrack("V", seq));
-seq.audioTracksArr.push(makeTrack("A", seq));
+for (let i = 0; i < 4; i++) seq.audioTracksArr.push(makeTrack("A", seq));
 seq.clone = () => { seq.cloned = true; return true; };
 seq.markers = { list: [], createMarker(t) { const m = { t, setColorByIndex() {} }; this.list.push(m); return m; } };
 // usuário jogou tudo em V1/A1, em ordem qualquer
@@ -67,6 +77,8 @@ const qe = { project: { getActiveSequence: () => ({
     for (let i = 0; i < nv; i++) seq.videoTracksArr.push(makeTrack("V", seq));
     for (let i = 0; i < na; i++) seq.audioTracksArr.push(makeTrack("A", seq));
   },
+  removeEmptyVideoTracks() { for (let i = seq.videoTracksArr.length - 1; i >= 0; i--) if (!seq.videoTracksArr[i].items.length) seq.videoTracksArr.splice(i, 1); },
+  removeEmptyAudioTracks() { for (let i = seq.audioTracksArr.length - 1; i >= 0; i--) if (!seq.audioTracksArr[i].items.length) seq.audioTracksArr.splice(i, 1); },
 }) } };
 const ctx = vm.createContext({ app, qe });
 vm.runInContext(fs.readFileSync(__dirname + "/../../premiere-panel/jsx/host.jsx", "utf8"), ctx);
@@ -87,6 +99,9 @@ Engine.runSync({ command: ["python3", "-m", "megasinc"], files: read.items.map((
   const r = JSON.parse(vm.runInContext(`MegaSinc.applyTimeline(${q}, true)`, ctx));
   assert(r.ok, r.error);
   assert(seq.cloned, "cópia de segurança");
+  assert.deepStrictEqual(Array.from(r.mismatches), [], "todos na trilha esperada");
+  assert(r.compacted, "trilhas vazias removidas");
+  assert.strictEqual(read.items.find((i) => i.name === "CAMA_0001.mov").ach, 4, "4 canais lidos");
   assert.deepStrictEqual(Array.from(r.failed), []);
   assert.strictEqual(collisions, 0, "nenhum clipe sobreposto na mesma trilha");
 
@@ -96,8 +111,15 @@ Engine.runSync({ command: ["python3", "-m", "megasinc"], files: read.items.map((
     const n = it.projectItem.name;
     if (!where[n] || where[n].kind !== "V") where[n] = { kind: "A", i, t: it.start.seconds, it };
   }));
-  const nCam = plan.videoTracks;
-  assert.strictEqual(nCam, 2, "duas câmeras = V1 e V2");
+  const nCam = seq.videoTracksArr.length;
+  assert.strictEqual(nCam, 2, "duas câmeras = V1 e V2 depois de remover as vazias");
+  assert.strictEqual(where["CAMA_0001.mov"].i, 0);
+  assert.strictEqual(where["CAMB_0001.mov"].i, 1);
+  // áudio: CAMA em A1–A4, CAMB em A5–A8, gravador em A9
+  const audioOf = (n) => seq.audioTracksArr.map((tr, i) => tr.items.some((it) => it.projectItem.name === n) ? i : -1).filter((i) => i >= 0);
+  assert.deepStrictEqual(audioOf("CAMA_0001.mov"), [0, 1, 2, 3]);
+  assert.deepStrictEqual(audioOf("CAMB_0001.mov"), [4, 5, 6, 7]);
+  assert.deepStrictEqual(audioOf("REC_0001.wav"), [8]);
   assert.strictEqual(where["CAMA_0001.mov"].i, where["CAMA_0002.mov"].i, "clipes da mesma câmera na mesma trilha");
   assert.notStrictEqual(where["CAMA_0001.mov"].i, where["CAMB_0001.mov"].i);
   assert(where["REC_0001.wav"].kind === "A" && where["REC_0001.wav"].i >= nCam, "gravador depois das câmeras");
@@ -109,10 +131,10 @@ Engine.runSync({ command: ["python3", "-m", "megasinc"], files: read.items.map((
   assert(outro.it.name.startsWith("✖ NÃO SINCRONIZADO"), "não sincronizado marcado");
   assert(outro.t >= plan.unsyncedAt - 1e-6, "não sincronizado no fim");
   assert(seq.markers.list.length === 1 && /Não sincronizados/.test(seq.markers.list[0].name));
-  for (let i = 0; i < nCam; i++) {
+  for (let i = 0; i < 8; i++) {
     for (const it of seq.audioTracksArr[i].items) assert(it.disabled, "áudio da câmera silenciado");
   }
-  for (const it of seq.audioTracksArr[nCam].items) assert(!it.disabled, "gravador ativo");
-  console.log(`ok: ${r.placed} clipes colocados em V1–V${nCam} / A1–A${plan.audioTracks}; ` +
+  for (const it of seq.audioTracksArr[8].items) assert(!it.disabled, "gravador ativo");
+  console.log(`ok: ${r.placed} clipes em V1–V${nCam}; câmeras com 4 canais em A1–A4 e A5–A8, gravador em A9; ` +
               `CAMB a ${rel.toFixed(3)} s do gravador; OUTRO marcado no fim; cópia guardada`);
 }).catch((e) => { console.error("FALHOU:", e); process.exit(1); });
