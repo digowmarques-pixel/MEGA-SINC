@@ -11,7 +11,7 @@
   var path = nodeRequire("path");
   var childProcess = nodeRequire("child_process");
 
-  var VERSION = "1.7.0";                 // igual ao ExtensionBundleVersion do manifest
+  var VERSION = "1.7.1";                 // igual ao ExtensionBundleVersion do manifest
   var RELEASES_API = "https://api.github.com/repos/digowmarques-pixel/MEGA-SINC/releases/latest";
   var RELEASES_PAGE = "https://github.com/digowmarques-pixel/MEGA-SINC/releases/latest";
 
@@ -159,7 +159,7 @@
   function runPrepare(command, files, onProgress) {
     var listFile = path.join(tempDir(), "preparar-" + Date.now() + ".txt");
     fs.writeFileSync(listFile, files.join("\n"), "utf8");
-    var job = runMachine(command, ["prepare", "--list", listFile, "--machine"], function (ev) {
+    var job = runMachine(command, ["prepare", "--list", listFile, "--machine", "--background"], function (ev) {
       if (ev.type === "progress" && onProgress) { onProgress(ev.f, ev.file); }
     });
     job.promise.then(cleanup, cleanup);
@@ -328,7 +328,7 @@
     return plan;
   }
 
-  /* "1.10.0" > "1.9.2"; aceita "v1.7.0". Retorna -1, 0 ou 1. */
+  /* "1.10.0" > "1.9.2"; aceita "v1.7.1". Retorna -1, 0 ou 1. */
   function compareVersions(a, b) {
     var pa = String(a).replace(/^v/i, "").split("."), pb = String(b).replace(/^v/i, "").split(".");
     for (var i = 0; i < Math.max(pa.length, pb.length); i++) {

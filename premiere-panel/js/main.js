@@ -119,9 +119,25 @@
 
   function readyText(n) { return "✔ " + n + " clipe(s) prontos — a sincronização vai ser rápida."; }
 
+  /* Leve de propósito: a cada ciclo só pede ao Premiere uma assinatura barata (contagem
+     de clipes por trilha). A timeline só é lida por inteiro quando a assinatura mudou e
+     ficou parada por um ciclo (o usuário parou de mexer). */
+  var bg = { pending: null, scanned: null };
+  function resetBackground() { bg.pending = null; bg.scanned = null; }
   function backgroundTick() {
     if (store.get("auto", "1") !== "1" || state.job || state.bgJob || !state.engine ||
         document.hidden || $("viewMain").classList.contains("hidden")) { return; }
+    var call = state.mode === "timeline" ? "MegaSinc.timelineStamp()" : "MegaSinc.selectionStamp()";
+    host(call).then(function (r) {
+      if (!r.ok || state.job || state.bgJob) { return; }
+      var stamp = state.mode + ":" + r.stamp;
+      if (stamp === bg.scanned) { return; }                       // nada mudou
+      if (stamp !== bg.pending) { bg.pending = stamp; return; }   // mudou: espera estabilizar
+      bg.scanned = stamp;
+      scanAndPrepare();
+    }, function () { /* sem projeto/sequência: tenta de novo depois */ });
+  }
+  function scanAndPrepare() {
     readSource().then(function (items) {
       if (state.job || state.bgJob) { return; }
       if (!items.length) {
@@ -138,8 +154,8 @@
       state.bgJob.promise.then(function () {
         todo.forEach(function (p) { state.prepared[p] = true; });
         setBg(readyText(items.length), "ready");
-      }, function () { setBg("", ""); }).then(function () { state.bgJob = null; });
-    }, function () { /* sem projeto/sequência: tenta de novo depois */ });
+      }, function () { setBg("", ""); bg.scanned = null; }).then(function () { state.bgJob = null; });
+    }, function () { bg.scanned = null; });
   }
 
   /* ------------------------------------------------------- sincronizar */

@@ -331,3 +331,30 @@ def test_two_cameras_audio_only_blocks(tmp_path):
     for t in p.tracks:           # blocos não podem sobrepor clipes da mesma câmera
         s = sorted((c.placement(), c.placement() + c.duration) for c in t.clips if c.is_synced)
         assert all(b0 >= a1 - 1.0 for (a0, a1), (b0, b1) in zip(s, s[1:]))
+
+
+def test_prepare_background_mode(media, tmp_path):
+    """Análise em segundo plano: leve (1 núcleo, leitura limitada) e com o mesmo resultado."""
+    import json
+    import subprocess
+    from megasinc import media as M
+    from megasinc.media import probe
+    f = sorted((media / "camA").iterdir())[0]
+    info = probe(str(f))
+    M.set_background(True, bytes_per_s=1e6)
+    try:
+        args = M._background_args(info)
+        prefix, kw = M._background_popen()
+    finally:
+        M.set_background(False)
+    assert args[:2] == ["-threads", "1"] and "-readrate" in args
+    assert float(args[args.index("-readrate") + 1]) >= 1.0
+    assert M._background_args(info) == []          # desligado: comando normal
+    import sys
+    root = Path(__file__).resolve().parent.parent
+    env = dict(os.environ, TMPDIR=str(tmp_path), TEMP=str(tmp_path), TMP=str(tmp_path))
+    r = subprocess.run([sys.executable, "-m", "megasinc", "prepare", "--machine", "--background", str(f)],
+                       cwd=root, capture_output=True, text=True, timeout=300, env=env)
+    assert r.returncode == 0, r.stderr
+    res = json.loads(r.stdout.strip().splitlines()[-1])
+    assert res["type"] == "result" and res["prepared"] == 1 and not res["failed"]

@@ -121,6 +121,31 @@ MegaSinc.importSequence = function (xmlPath, seqName, binName) {
  * MODO TIMELINE — sincroniza os clipes da sequência aberta, nela mesma.
  * ==================================================================== */
 
+/* Assinatura barata da sequência ativa (só contagens, sem tocar em cada clipe):
+   o painel só lê a timeline inteira quando ela muda. */
+MegaSinc.timelineStamp = function () {
+    try {
+        var seq = app.project ? app.project.activeSequence : null;
+        if (!seq) { return MegaSinc.ok({ stamp: "" }); }
+        var s = seq.sequenceID + "|V", i;
+        for (i = 0; i < seq.videoTracks.numTracks; i++) { s += seq.videoTracks[i].clips.numItems + ","; }
+        s += "|A";
+        for (i = 0; i < seq.audioTracks.numTracks; i++) { s += seq.audioTracks[i].clips.numItems + ","; }
+        try { s += "|" + seq.end; } catch (e1) {}
+        return MegaSinc.ok({ stamp: s });
+    } catch (e) { return MegaSinc.fail(e); }
+};
+
+/* Assinatura barata da seleção no painel Projeto. */
+MegaSinc.selectionStamp = function () {
+    try {
+        if (!app.project || !app.getCurrentProjectViewSelection) { return MegaSinc.ok({ stamp: "" }); }
+        var sel = app.getCurrentProjectViewSelection(), s = "";
+        if (sel) { for (var i = 0; i < sel.length; i++) { s += sel[i].nodeId + ","; } }
+        return MegaSinc.ok({ stamp: s });
+    } catch (e) { return MegaSinc.fail(e); }
+};
+
 /* Clipes (únicos por arquivo) da sequência ativa, com a trilha onde estão. */
 MegaSinc.readTimeline = function () {
     try {

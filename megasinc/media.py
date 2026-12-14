@@ -44,6 +44,47 @@ _POPEN_KW: dict = {}
 if sys.platform == "win32":  # evita abrir janelas de console no Windows
     _POPEN_KW["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+# Modo segundo plano (análise enquanto o usuário edita no Premiere): o ffmpeg roda com
+# prioridade mínima, um núcleo só e leitura do disco limitada, para não disputar a
+# mídia com o play do Premiere (principalmente em servidor de rede).
+BACKGROUND = {"on": False, "bytes_per_s": 30e6, "readrate_ok": True}
+_IDLE_PRIORITY_CLASS = 0x00000040
+
+
+def set_background(on: bool = True, bytes_per_s: float = 30e6) -> None:
+    BACKGROUND["on"] = on
+    BACKGROUND["bytes_per_s"] = bytes_per_s
+
+
+def _background_args(info: "MediaInfo") -> list[str]:
+    """Opções de entrada do ffmpeg no modo segundo plano (antes do -i)."""
+    if not BACKGROUND["on"]:
+        return []
+    args = ["-threads", "1"]
+    if BACKGROUND["readrate_ok"]:
+        try:
+            size = os.path.getsize(info.path)
+        except OSError:
+            size = 0
+        if size > 0 and info.duration > 0:
+            rate = max(1.0, BACKGROUND["bytes_per_s"] / (size / info.duration))
+            args += ["-readrate", f"{min(rate, 200.0):.2f}"]
+    return args
+
+
+def _background_popen() -> tuple[list[str], dict]:
+    """Prefixo do comando e opções do Popen no modo segundo plano."""
+    kw = dict(_POPEN_KW)
+    prefix: list[str] = []
+    if BACKGROUND["on"]:
+        if sys.platform == "win32":
+            kw["creationflags"] = kw.get("creationflags", 0) | _IDLE_PRIORITY_CLASS
+        elif sys.platform == "darwin" and os.path.exists("/usr/sbin/taskpolicy"):
+            prefix = ["/usr/sbin/taskpolicy", "-b"]      # CPU e disco em segundo plano
+        elif shutil.which("nice"):
+            prefix = ["nice", "-n", "10"]
+    return prefix, kw
+
 
 def is_media_file(path: str | os.PathLike) -> bool:
     p = Path(path)
@@ -521,12 +562,13 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
     """Decodifica o áudio para PCM 16-bit mono em `out_path`. Retorna nº de amostras."""
     ffmpeg = require_ffmpeg()
     tmp = out_path.with_suffix(".part")
-    cmd = [ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-i", info.path,
-           "-vn", "-sn", "-dn", *_audio_input_args(info, channel),
+    prefix, popen_kw = _background_popen()
+    cmd = [*prefix, ffmpeg, "-nostdin", "-hide_banner", "-v", "error", *_background_args(info),
+           "-i", info.path, "-vn", "-sn", "-dn", *_audio_input_args(info, channel),
            "-ar", str(sr), "-c:a", "pcm_s16le", "-f", "s16le",
            "-progress", "pipe:1", "-nostats", "-y", str(tmp)]
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, **_POPEN_KW)
+                            stderr=subprocess.PIPE, **popen_kw)
     err_chunks: list[bytes] = []
     t = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
     t.start()
@@ -554,6 +596,9 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
     if proc.returncode != 0:
         tmp.unlink(missing_ok=True)
         msg = b"".join(err_chunks).decode("utf-8", "replace").strip()
+        if BACKGROUND["on"] and BACKGROUND["readrate_ok"] and "readrate" in msg:
+            BACKGROUND["readrate_ok"] = False        # ffmpeg antigo: segue sem limitar a leitura
+            return extract_pcm(info, out_path, sr, cancel, progress, channel)
         raise FFmpegError(msg.splitlines()[-1] if msg else "falha ao decodificar o áudio")
     os.replace(tmp, out_path)
     return os.path.getsize(out_path) // 2

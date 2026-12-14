@@ -49,6 +49,8 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--list", metavar="ARQ.txt", help="um caminho por linha")
     pp.add_argument("--machine", action="store_true", help="saída JSON por linha")
     pp.add_argument("--workers", type=int, default=2)
+    pp.add_argument("--background", action="store_true",
+                    help="modo leve: um arquivo por vez, prioridade mínima e leitura limitada")
     cp = sub.add_parser("cache", help="tamanho ou limpeza da análise salva")
     cp.add_argument("--clear", action="store_true", help="apaga a análise salva")
     cp.add_argument("--machine", action="store_true", help="saída JSON")
@@ -248,15 +250,18 @@ def run_sync(args) -> int:
     return 0 if rep.synced > 0 else 1
 
 
-def _low_priority() -> None:
+def _low_priority(background: bool = False) -> None:
     """Análise em segundo plano não deve pesar no Premiere."""
     try:
         if sys.platform == "win32":
             import ctypes
-            ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(),
-                                                    0x4000)      # BELOW_NORMAL
+            k32 = ctypes.windll.kernel32
+            h = k32.GetCurrentProcess()
+            k32.SetPriorityClass(h, 0x4000)                  # BELOW_NORMAL
+            if background:
+                k32.SetPriorityClass(h, 0x00100000)          # PROCESS_MODE_BACKGROUND_BEGIN (CPU + disco)
         else:
-            os.nice(10)
+            os.nice(15 if background else 10)
     except Exception:  # noqa: BLE001
         pass
 
@@ -266,7 +271,12 @@ def run_prepare(args) -> int:
     from .media import default_cache_dir
     from .prepare import prepare_clip
     from .project import Clip, expand_paths
-    _low_priority()
+    _low_priority(args.background)
+    workers = args.workers
+    if args.background:
+        from .media import set_background
+        set_background(True)
+        workers = 1                      # um arquivo por vez para não disputar o disco
     paths = list(args.inputs or [])
     if args.list:
         with open(args.list, encoding="utf-8-sig") as f:
@@ -287,7 +297,7 @@ def run_prepare(args) -> int:
             done[0] += 1
             out({"type": "progress", "f": round(done[0] / max(1, len(files)), 4),
                  "msg": f"Analisando {done[0]}/{len(files)}", "file": path})
-    with ThreadPoolExecutor(max(1, args.workers)) as ex:
+    with ThreadPoolExecutor(max(1, workers)) as ex:
         list(ex.map(one, files))
     out({"type": "result", "prepared": len(files) - len(failed), "failed": failed,
          "msg": f"{len(files) - len(failed)} arquivo(s) prontos"})

@@ -19,10 +19,14 @@ const projectItems = files.map((p, i) => ({
   isSequence: () => false, isVideo: /\.mov$/i.test(p), duration: 60,
   channels: /\.mov$/i.test(p) ? 4 : 1,
 }));
+let clipReads = 0;          // acessos a clipes individuais (o que pesa no Premiere)
 function collection(arr) {
   const c = { get numItems() { return arr.length; }, get numTracks() { return arr.length; },
               get numSequences() { return arr.length; } };
-  return new Proxy(c, { get: (t, k) => (typeof k === "string" && /^\d+$/.test(k) ? arr[+k] : t[k]) });
+  return new Proxy(c, { get: (t, k) => {
+    if (typeof k === "string" && /^\d+$/.test(k)) { if (arr[+k] && arr[+k].projectItem) clipReads++; return arr[+k]; }
+    return t[k];
+  } });
 }
 let collisions = 0;
 function makeTrack(kind, seqRef) {
@@ -119,7 +123,15 @@ const ctx = vm.createContext({ app, qe });
 vm.runInContext(fs.readFileSync(__dirname + "/../../premiere-panel/jsx/host.jsx", "utf8"), ctx);
 
 // ----------------------------------------------------------- fluxo do painel
+// assinatura barata: não toca em nenhum clipe e só muda quando a timeline muda
+const stamp = () => JSON.parse(vm.runInContext("MegaSinc.timelineStamp()", ctx));
+clipReads = 0;
+const st1 = stamp();
+assert(st1.ok && st1.stamp, "assinatura");
+assert.strictEqual(clipReads, 0, "a assinatura não lê clipes um a um");
+assert.strictEqual(stamp().stamp, st1.stamp, "assinatura estável sem mudanças");
 const read = JSON.parse(vm.runInContext("MegaSinc.readTimeline()", ctx));
+assert(clipReads > 0);
 assert(read.ok, read.error);
 assert.strictEqual(read.items.length, files.length);
 
@@ -135,6 +147,7 @@ Engine.runSync({ command: ["python3", "-m", "megasinc"], files: read.items.map((
   assert(r.ok, r.error);
   assert(seq.cloned, "cópia de segurança");
   assert.deepStrictEqual(Array.from(r.mismatches), [], "todos na trilha esperada");
+  assert.notStrictEqual(stamp().stamp, st1.stamp, "assinatura muda quando a timeline muda");
   assert(r.compacted, "trilhas vazias removidas");
   assert.strictEqual(read.items.find((i) => i.name === "CAMA_0001.mov").ach, 4, "4 canais lidos");
   assert.deepStrictEqual(Array.from(r.failed), []);
