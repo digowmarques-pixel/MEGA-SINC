@@ -56,6 +56,53 @@ def set_background(on: bool = True, bytes_per_s: float = 30e6) -> None:
     BACKGROUND["bytes_per_s"] = bytes_per_s
 
 
+NETWORK_BYTES_PER_S = 12e6          # mídia em servidor: deixa a rede para o play do Premiere
+_mounts_cache: list[tuple[str, str]] | None = None
+
+
+def _network_mounts() -> list[tuple[str, str]]:
+    """(ponto de montagem, tipo) dos volumes de rede no Mac/Linux."""
+    global _mounts_cache
+    if _mounts_cache is None:
+        found: list[tuple[str, str]] = []
+        try:
+            if sys.platform.startswith("linux"):
+                with open("/proc/mounts", encoding="utf-8", errors="replace") as f:
+                    for ln in f:
+                        parts = ln.split()
+                        if len(parts) > 2:
+                            found.append((parts[1], parts[2]))
+            elif sys.platform == "darwin":
+                out = subprocess.run(["mount"], capture_output=True, text=True, timeout=5).stdout
+                for ln in out.splitlines():
+                    m = re.match(r".+ on (.+) \(([a-z0-9]+)", ln)
+                    if m:
+                        found.append((m.group(1), m.group(2)))
+        except Exception:  # noqa: BLE001
+            pass
+        net = ("smbfs", "afpfs", "nfs", "nfs4", "cifs", "smb3", "webdav", "fuse.sshfs")
+        _mounts_cache = sorted([(mp, t) for mp, t in found if t in net], key=lambda x: -len(x[0]))
+    return _mounts_cache
+
+
+def is_network_path(path: str) -> bool:
+    """True se o arquivo está num servidor (UNC, unidade mapeada ou volume de rede)."""
+    p = str(path)
+    if p.startswith("\\\\") or p.startswith("//"):
+        return True
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            drive = os.path.splitdrive(os.path.abspath(p))[0]
+            if drive:
+                return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") == 4   # DRIVE_REMOTE
+        except Exception:  # noqa: BLE001
+            return False
+        return False
+    ap = os.path.abspath(p)
+    return any(ap == mp or ap.startswith(mp.rstrip("/") + "/") for mp, _ in _network_mounts())
+
+
 def _background_args(info: "MediaInfo") -> list[str]:
     """Opções de entrada do ffmpeg no modo segundo plano (antes do -i)."""
     if not BACKGROUND["on"]:
@@ -67,7 +114,10 @@ def _background_args(info: "MediaInfo") -> list[str]:
         except OSError:
             size = 0
         if size > 0 and info.duration > 0:
-            rate = max(1.0, BACKGROUND["bytes_per_s"] / (size / info.duration))
+            limit = BACKGROUND["bytes_per_s"]
+            if is_network_path(info.path):
+                limit = min(limit, NETWORK_BYTES_PER_S)
+            rate = max(1.0, limit / (size / info.duration))
             args += ["-readrate", f"{min(rate, 200.0):.2f}"]
     return args
 

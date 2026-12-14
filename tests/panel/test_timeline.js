@@ -62,6 +62,8 @@ function makeTrack(kind, seqRef) {
 }
 const seq = { name: "Carnatal", videoTracksArr: [], audioTracksArr: [], cloned: false, markers: [] };
 seq.videoTracks = collection(seq.videoTracksArr);
+seq.playhead = 0;
+seq.getPlayerPosition = () => ({ seconds: seq.playhead });
 seq.audioTracks = collection(seq.audioTracksArr);
 seq.videoTracksArr.push(makeTrack("V", seq));
 for (let i = 0; i < 4; i++) seq.audioTracksArr.push(makeTrack("A", seq));
@@ -130,6 +132,10 @@ const st1 = stamp();
 assert(st1.ok && st1.stamp, "assinatura");
 assert.strictEqual(clipReads, 0, "a assinatura não lê clipes um a um");
 assert.strictEqual(stamp().stamp, st1.stamp, "assinatura estável sem mudanças");
+seq.playhead = 12.5;                      // play: a agulha anda, a timeline não muda
+const st2 = stamp();
+assert.strictEqual(st2.stamp, st1.stamp, "play não muda a assinatura");
+assert.strictEqual(st2.pos, 12.5, "posição da agulha para detectar o play");
 const read = JSON.parse(vm.runInContext("MegaSinc.readTimeline()", ctx));
 assert(clipReads > 0);
 assert(read.ok, read.error);

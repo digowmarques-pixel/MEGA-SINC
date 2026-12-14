@@ -1,4 +1,4 @@
-## Mega Sinc 1.7.1
+## Mega Sinc 1.7.2
 
 Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 
@@ -7,13 +7,17 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 |---|---|
 | `MegaSinc-macOS-arm64.dmg` | Mac M1, M2, M3, M4 |
 | `MegaSinc-macOS-x86_64.dmg` | Mac Intel |
-| `MegaSinc-Setup-1.7.1.exe` | Windows (instalador) |
+| `MegaSinc-Setup-1.7.2.exe` | Windows (instalador) |
 | `MegaSinc-Windows-x64-portable.zip` | Windows (sem instalar) |
-| `MegaSinc-Premiere-Panel-1.7.1.zip` | Painel do Premiere (instalação manual) |
+| `MegaSinc-Premiere-Panel-1.7.2.zip` | Painel do Premiere (instalação manual) |
 
 ### Primeira abertura
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
+
+### Correções da 1.7.2 (mídia em servidor)
+- A análise em segundo plano **pausa sozinha enquanto você dá play ou arrasta a agulha** no Premiere e volta uns segundos depois de parar, continuando do arquivo onde estava.
+- Mídia em servidor de rede (`\\servidor\...`, unidade mapeada ou volume SMB no Mac) é detectada e a leitura em segundo plano cai para ~12 MB/s, deixando a rede livre para o Premiere.
 
 ### Correções da 1.7.1 (Premiere travando no Windows)
 - Painel: a análise em segundo plano lia a timeline inteira do Premiere a cada 4 segundos, mesmo sem mudança nenhuma. Como os scripts do painel rodam junto com a interface do Premiere, em sequências grandes isso causava engasgos e travadas. Agora o painel só confere uma "assinatura" leve (quantos clipes há em cada trilha) e lê a timeline uma única vez quando ela muda e para de mexer.

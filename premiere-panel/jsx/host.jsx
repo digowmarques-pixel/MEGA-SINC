@@ -132,7 +132,9 @@ MegaSinc.timelineStamp = function () {
         s += "|A";
         for (i = 0; i < seq.audioTracks.numTracks; i++) { s += seq.audioTracks[i].clips.numItems + ","; }
         try { s += "|" + seq.end; } catch (e1) {}
-        return MegaSinc.ok({ stamp: s });
+        var pos = -1;      /* agulha: se anda sem a timeline mudar, o usuário está dando play */
+        try { pos = seq.getPlayerPosition().seconds; } catch (e2) {}
+        return MegaSinc.ok({ stamp: s, pos: pos });
     } catch (e) { return MegaSinc.fail(e); }
 };
 

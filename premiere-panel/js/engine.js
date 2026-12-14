@@ -11,7 +11,7 @@
   var path = nodeRequire("path");
   var childProcess = nodeRequire("child_process");
 
-  var VERSION = "1.7.1";                 // igual ao ExtensionBundleVersion do manifest
+  var VERSION = "1.7.2";                 // igual ao ExtensionBundleVersion do manifest
   var RELEASES_API = "https://api.github.com/repos/digowmarques-pixel/MEGA-SINC/releases/latest";
   var RELEASES_PAGE = "https://github.com/digowmarques-pixel/MEGA-SINC/releases/latest";
 

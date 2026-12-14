@@ -358,3 +358,10 @@ def test_prepare_background_mode(media, tmp_path):
     assert r.returncode == 0, r.stderr
     res = json.loads(r.stdout.strip().splitlines()[-1])
     assert res["type"] == "result" and res["prepared"] == 1 and not res["failed"]
+
+
+def test_network_path_detection(tmp_path):
+    from megasinc.media import is_network_path
+    assert is_network_path("\\\\192.168.5.5\\PRODUCAO\\CAM 01\\P1457001.MOV")
+    assert is_network_path("//servidor/midia/clip.mov")
+    assert not is_network_path(str(tmp_path / "clip.mov"))

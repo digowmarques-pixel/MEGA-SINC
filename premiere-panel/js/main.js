@@ -122,14 +122,28 @@
   /* Leve de propósito: a cada ciclo só pede ao Premiere uma assinatura barata (contagem
      de clipes por trilha). A timeline só é lida por inteiro quando a assinatura mudou e
      ficou parada por um ciclo (o usuário parou de mexer). */
-  var bg = { pending: null, scanned: null };
+  var bg = { pending: null, scanned: null, pos: null, quietAt: 0 };
+  var PLAY_PAUSE_MS = 8000;      // depois do play/arrasto, espera isso antes de voltar a ouvir
   function resetBackground() { bg.pending = null; bg.scanned = null; }
   function backgroundTick() {
-    if (store.get("auto", "1") !== "1" || state.job || state.bgJob || !state.engine ||
+    if (store.get("auto", "1") !== "1" || state.job || !state.engine ||
         document.hidden || $("viewMain").classList.contains("hidden")) { return; }
     var call = state.mode === "timeline" ? "MegaSinc.timelineStamp()" : "MegaSinc.selectionStamp()";
     host(call).then(function (r) {
-      if (!r.ok || state.job || state.bgJob) { return; }
+      if (!r.ok || state.job) { return; }
+      // play ou agulha arrastada: pausa a escuta para não disputar disco/rede com o Premiere
+      var pos = r.pos === undefined ? null : r.pos;
+      if (pos !== null && pos >= 0 && bg.pos !== null && Math.abs(pos - bg.pos) > 0.01) {
+        bg.quietAt = Date.now() + PLAY_PAUSE_MS;
+        if (state.bgJob) {
+          state.bgJob.cancel();
+          state.bgJob = null;
+          bg.scanned = null;               // retoma depois, do arquivo onde parou
+          setBg("Pausado enquanto você reproduz a timeline…", "");
+        }
+      }
+      bg.pos = pos;
+      if (state.bgJob || Date.now() < bg.quietAt) { return; }
       var stamp = state.mode + ":" + r.stamp;
       if (stamp === bg.scanned) { return; }                       // nada mudou
       if (stamp !== bg.pending) { bg.pending = stamp; return; }   // mudou: espera estabilizar
@@ -148,13 +162,14 @@
         .filter(function (p) { return !state.prepared[p]; });
       if (!todo.length) { setBg(readyText(items.length), "ready"); return; }
       setBg("Ouvindo " + todo.length + " clipe(s) em segundo plano…", "busy");
-      state.bgJob = Engine.runPrepare(state.engine, todo, function (f) {
+      var job = state.bgJob = Engine.runPrepare(state.engine, todo, function (f, file) {
+        if (file) { state.prepared[file] = true; }          // cada arquivo pronto fica guardado
         setBg("Ouvindo em segundo plano… " + Math.round(f * 100) + "%", "busy");
       });
-      state.bgJob.promise.then(function () {
+      job.promise.then(function () {
         todo.forEach(function (p) { state.prepared[p] = true; });
         setBg(readyText(items.length), "ready");
-      }, function () { setBg("", ""); bg.scanned = null; }).then(function () { state.bgJob = null; });
+      }, function () { bg.scanned = null; }).then(function () { if (state.bgJob === job) { state.bgJob = null; } });
     }, function () { bg.scanned = null; });
   }
 
