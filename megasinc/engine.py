@@ -23,7 +23,8 @@ from typing import Callable, Optional
 import numpy as np
 
 from .analysis import coarse_match, compute_features, refine_match
-from .media import Cancelled, cleanup_cache, default_cache_dir
+from .media import (Cancelled, cleanup_cache, clear_read_log, default_cache_dir,
+                    load_read_stats, reading_text)
 from .prepare import prepare_clip, probe_cached
 from .project import Clip, Project, Status, Track, infer_devices
 
@@ -330,13 +331,19 @@ class SyncEngine:
         total = sum(max(c.duration, 1.0) for c in todo)
         done = defaultdict(float)
         lock = threading.Lock()
+        # a leitura medida de cada arquivo ajusta o limite da escuta em segundo plano das
+        # próximas vezes e aparece no progresso ("lendo 95,3 MB/s da rede")
+        load_read_stats(self.cache_dir / "leitura-medida.json")
+        clear_read_log()
 
         def make_report(c: Clip):
             def rep(f: float) -> None:
                 with lock:
                     done[c.uid] = f * max(c.duration, 1.0)
                     frac = sum(done.values()) / total
-                self.progress(p0 + (p1 - p0) * frac, f"Analisando áudio: {c.name}")
+                reading = reading_text(8)
+                self.progress(p0 + (p1 - p0) * frac,
+                              f"Analisando áudio: {c.name}" + (f" · {reading}" if reading else ""))
             return rep
 
         with ThreadPoolExecutor(self.opt.workers) as ex:

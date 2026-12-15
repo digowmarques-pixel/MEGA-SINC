@@ -81,7 +81,7 @@ ajustável em ⚙ (*Velocidade da escuta em segundo plano*): **Leve** (até 12 M
 Wi-Fi ou rede de 100 Mbit), **Normal** (até 40 MB/s, cerca de um terço de um link gigabit) ou
 **Rápida** (sem limite, dois arquivos por vez). O limite é calculado pelo que o Mega Sinc mede
 de verdade em cada tipo de arquivo, e o painel mostra a leitura real ("lendo 35,2 MB/s da
-rede"). Em MOV, MP4 e MXF só o áudio é lido (o vídeo é pulado); em MTS/AVCHD o arquivo
+rede") enquanto ouve e enquanto sincroniza. Em MOV, MP4 e MXF só o áudio é lido (o vídeo é pulado); em MTS/AVCHD o arquivo
 precisa ser lido inteiro. Clicar em Sincronizar sempre usa a velocidade total.
 
 **Nada some sem aviso** — o painel só recoloca arquivos de áudio/vídeo. Se a sequência tiver

@@ -200,9 +200,23 @@ SPEEDS = {"light": (30e6, 12e6), "normal": (80e6, 40e6), "fast": (None, None)}
 # próprio ffmpeg informa quanto leu de cada arquivo; a medida vale para os próximos
 # arquivos do mesmo tipo (mesma câmera) e fica guardada entre sessões.
 READ_STATS: dict[str, dict] = {}     # {"per_s": bytes por segundo de mídia, "frac": parte do arquivo lida}
-READ_LOG: deque = deque(maxlen=16)   # últimas leituras: path, bytes, seeks, start, end, network, rate
+READ_LOG: deque = deque(maxlen=16)   # últimas leituras: path, bytes, seeks, start, end, network, rate, parallel
 _read_stats_file: Optional[Path] = None
 _read_lock = threading.Lock()
+_active = {"n": 0, "t": 0.0, "area": 0.0}    # extrações em andamento e a soma de (extrações x segundos)
+_active_lock = threading.Lock()
+
+
+def _reads_tick(delta: int, now: Optional[float] = None) -> float:
+    """Marca o início (+1) ou o fim (-1) de uma extração e devolve a "área" acumulada
+    (extrações x segundos). A diferença entre o início e o fim de uma extração, dividida
+    pela duração dela, é quantas extrações rodaram ao mesmo tempo, em média."""
+    now = time.monotonic() if now is None else now
+    with _active_lock:
+        _active["area"] += _active["n"] * max(0.0, now - _active["t"])
+        _active["t"] = now
+        _active["n"] = max(0, _active["n"] + delta)
+        return _active["area"]
 _IDLE_PRIORITY_CLASS = 0x00000040
 
 
@@ -290,11 +304,12 @@ def load_read_stats(path: Path) -> None:
 
 
 def note_read(info: "MediaInfo", bytes_read: int, seeks: int, start: float, end: float,
-              rate: float = 0.0) -> None:
+              rate: float = 0.0, parallel: float = 1.0) -> None:
     """Registra a leitura medida de um arquivo (base do limite dos próximos). `start` e
-    `end` são instantes de time.monotonic()."""
+    `end` são instantes de time.monotonic(); `parallel`, quantas extrações rodaram ao
+    mesmo tempo, em média, enquanto esta rodava."""
     READ_LOG.append({"path": info.path, "bytes": int(bytes_read), "seeks": int(seeks),
-                     "start": float(start), "end": float(end),
+                     "start": float(start), "end": float(end), "parallel": max(1.0, float(parallel)),
                      "network": is_network_path(info.path), "rate": float(rate)})
     if bytes_read <= 0 or info.duration < 2.0:
         return
@@ -320,18 +335,27 @@ def note_read(info: "MediaInfo", bytes_read: int, seeks: int, start: float, end:
                 pass
 
 
-def recent_read_rate(last: int = 6) -> tuple[float, bool]:
-    """(bytes por segundo, veio da rede?) das últimas leituras em segundo plano. Leituras
-    que rodaram ao mesmo tempo são somadas: é o que saiu do disco/servidor de verdade."""
+def recent_read_rate(last: int = 4) -> tuple[float, bool]:
+    """(bytes por segundo, veio da rede?) das últimas leituras. Cada leitura conta pelo seu
+    ritmo vezes quantas rodavam ao mesmo tempo: é o que saiu do disco/servidor de verdade."""
     reads = [r for r in list(READ_LOG)[-last:] if r["bytes"] > 0 and r["end"] > r["start"]]
-    busy, upto = 0.0, None
-    for r in sorted(reads, key=lambda r: r["start"]):
-        since = r["start"] if upto is None else max(r["start"], upto)
-        busy += max(0.0, r["end"] - since)
-        upto = r["end"] if upto is None else max(upto, r["end"])
-    if busy <= 0:
+    if not reads:
         return 0.0, False
-    return sum(r["bytes"] for r in reads) / busy, any(r["network"] for r in reads)
+    rate = sum(r["bytes"] / (r["end"] - r["start"]) * r.get("parallel", 1.0) for r in reads) / len(reads)
+    return rate, any(r["network"] for r in reads)
+
+
+def clear_read_log() -> None:
+    """Esquece as leituras anteriores (início de uma nova análise)."""
+    READ_LOG.clear()
+
+
+def reading_text(last: int = 4) -> str:
+    """Texto da leitura real para as mensagens de progresso ("lendo 35,2 MB/s da rede")."""
+    rate, network = recent_read_rate(last)
+    if rate <= 0:
+        return ""
+    return f"lendo {rate / 1e6:.1f} MB/s".replace(".", ",") + (" da rede" if network else "")
 
 
 def read_bytes_per_s(info: "MediaInfo") -> float:
@@ -910,9 +934,10 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
     tmp = out_path.with_name(f"{out_path.stem}.{os.getpid()}-{threading.get_ident()}.part")
     prefix, popen_kw = _background_popen()
     bg_args = _background_args(info)
-    # No segundo plano o ffmpeg roda em modo "verbose": no fim ele informa quantos bytes
-    # leu do arquivo, e é com essa medida que o limite de leitura é ajustado.
-    cmd = [*prefix, ffmpeg, "-nostdin", "-hide_banner", "-v", "verbose" if bg_args else "error",
+    # O ffmpeg roda em modo "verbose": no fim ele informa quantos bytes leu do arquivo. É
+    # com essa medida que o limite do segundo plano é ajustado e que o progresso mostra a
+    # velocidade real de leitura.
+    cmd = [*prefix, ffmpeg, "-nostdin", "-hide_banner", "-v", "verbose",
            *bg_args, "-i", info.path, "-vn", "-sn", "-dn", *_audio_input_args(info, channel),
            "-ar", str(sr), "-c:a", "pcm_s16le", "-f", "s16le",
            "-progress", "pipe:1", "-nostats", "-y", str(tmp)]
@@ -937,6 +962,7 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
     t = threading.Thread(target=read_err, daemon=True)
     t.start()
     t_start = time.monotonic()
+    area0 = _reads_tick(+1, t_start)
     finished = False
     try:
         for raw in proc.stdout:
@@ -956,6 +982,8 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        t_end = time.monotonic()
+        area = _reads_tick(-1, t_end) - area0
         _untrack_child(proc)
         _tmp_files.discard(str(tmp))
         t.join(timeout=5)
@@ -975,9 +1003,9 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
             return extract_pcm(info, out_path, sr, cancel, progress, channel)
         errs = [ln for ln in lines if _ERR_LINE.search(ln)]
         raise FFmpegError((errs or lines or ["falha ao decodificar o áudio"])[-1])
-    if bg_args:
-        rate = float(bg_args[bg_args.index("-readrate") + 1]) if "-readrate" in bg_args else 0.0
-        note_read(info, io_stats[0], io_stats[1], t_start, time.monotonic(), rate)
+    rate = float(bg_args[bg_args.index("-readrate") + 1]) if "-readrate" in bg_args else 0.0
+    note_read(info, io_stats[0], io_stats[1], t_start, t_end, rate,
+              parallel=area / (t_end - t_start) if t_end > t_start else 1.0)
     replace_file(tmp, out_path)
     return os.path.getsize(out_path) // 2
 

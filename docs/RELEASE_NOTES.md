@@ -20,7 +20,7 @@ A escuta em segundo plano estava lenta mesmo em rede gigabit: o limite de leitur
 - **Mais rápida:** em rede, a escuta passa a usar até **40 MB/s** (cerca de um terço de um link gigabit). Medido em arquivo de teste: cada minuto de gravação passou de ~5,4 s para ~1,7 s de escuta (para 35 clipes de 2 minutos, de ~6 min para ~2 min).
 - **Você escolhe a velocidade** em ⚙ Configurações → *Velocidade da escuta em segundo plano*: **Leve** (até 12 MB/s na rede — para Wi-Fi ou rede de 100 Mbit), **Normal** (até 40 MB/s) ou **Rápida** (sem limite, dois arquivos por vez).
 - **Limite medido, não estimado:** o Mega Sinc mede quanto leu de verdade de cada tipo de arquivo e ajusta o limite sozinho. A estimativa antiga lia muito acima do limite em MP4 com áudio AAC e ficava lenta sem necessidade em MXF.
-- **O painel mostra a leitura real** enquanto ouve, por exemplo: "lendo 35,2 MB/s da rede".
+- **O painel mostra a leitura real** enquanto ouve e enquanto sincroniza, por exemplo: "lendo 35,2 MB/s da rede". Assim dá para ver quanto o servidor entrega de verdade.
 - **Pausa mais rápida ao dar play:** enquanto ouve, o painel confere o Premiere a cada 1,5 s (antes, 4 s).
 - Os dados de cada arquivo ficam guardados: os clipes já analisados não são abertos de novo no servidor.
 - Clicar em **Sincronizar** continua usando a velocidade total (até 8 arquivos ao mesmo tempo), sem limite.

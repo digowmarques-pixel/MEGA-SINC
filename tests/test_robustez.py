@@ -274,13 +274,25 @@ def test_leitura_somada_com_dois_arquivos(monkeypatch):
     monkeypatch.setattr(M, "_read_stats_file", None)
     a = MediaInfo(path="/x/a.mov", duration=60.0, has_audio=True)
     b = MediaInfo(path="/x/b.mov", duration=60.0, has_audio=True)
-    M.note_read(a, 50_000_000, 10, 10.0, 11.0)            # 50 MB em 1 s
-    M.note_read(b, 50_000_000, 10, 10.0, 11.0)            # ao mesmo tempo
+    # quantas extrações rodaram ao mesmo tempo, em média, durante cada uma
+    monkeypatch.setattr(M, "_active", {"n": 0, "t": 0.0, "area": 0.0})
+    a0 = M._reads_tick(+1, now=10.0)                      # A começa
+    b0 = M._reads_tick(+1, now=10.0)                      # B começa junto
+    a1 = M._reads_tick(-1, now=11.0)                      # A termina: sempre acompanhada
+    c0 = M._reads_tick(+1, now=11.0)                      # C começa
+    b1 = M._reads_tick(-1, now=12.0)                      # B termina: sempre acompanhada
+    c1 = M._reads_tick(-1, now=14.0)                      # C: 1 s acompanhada + 2 s sozinha
+    assert (a1 - a0) / 1.0 == pytest.approx(2.0) and (b1 - b0) / 2.0 == pytest.approx(2.0)
+    assert (c1 - c0) / 3.0 == pytest.approx(4 / 3)
+
+    M.note_read(a, 50_000_000, 10, 10.0, 11.0, parallel=2.0)      # 50 MB em 1 s
+    M.note_read(b, 50_000_000, 10, 10.0, 11.0, parallel=2.0)      # ao mesmo tempo
     rate, network = M.recent_read_rate()
     assert rate == pytest.approx(100e6) and network is False
-    M.note_read(a, 30_000_000, 10, 12.0, 13.0)            # depois sozinho; o intervalo parado não conta
-    assert M.recent_read_rate()[0] == pytest.approx(130e6 / 2.0)
+    assert M.reading_text() == "lendo 100,0 MB/s"
+    M.note_read(a, 30_000_000, 10, 12.0, 13.0)                    # depois, sozinho
     assert M.recent_read_rate(last=1)[0] == pytest.approx(30e6)
+    assert M.recent_read_rate()[0] == pytest.approx((100e6 + 100e6 + 30e6) / 3)
 
     errors = []
 
@@ -301,6 +313,29 @@ def test_leitura_somada_com_dois_arquivos(monkeypatch):
         t.join()
     assert errors == []
     assert len(M.READ_STATS) == 161            # 4 x 40 tipos + o tipo de a/b
+
+
+def test_sincronizar_mostra_a_leitura(media, tmp_path):
+    """Ao sincronizar, o progresso da análise mostra a velocidade real de leitura — e ela
+    passa a ajustar o limite da escuta em segundo plano das próximas vezes."""
+    msgs = []
+    p = Project()
+    p.add_paths([str(media)])
+    cache = tmp_path / "cache"
+    rep = SyncEngine(p, SyncOptions(cache_dir=cache, timeline_clock="reference"),
+                     progress=lambda f, m: msgs.append(m)).run()
+    assert rep.synced == 5 and rep.errors == 0
+    reading = [m for m in msgs if "lendo" in m]
+    assert reading and all(re.search(r"Analisando áudio: .+ · lendo \d+,\d MB/s$", m) for m in reading), reading[:3]
+    stats = json.loads((cache / "leitura-medida.json").read_text(encoding="utf-8"))
+    assert stats and all(v["per_s"] > 0 for v in stats.values())
+    # tudo já analisado: nada é lido de novo, nenhuma velocidade aparece
+    msgs.clear()
+    p2 = Project()
+    p2.add_paths([str(media)])
+    SyncEngine(p2, SyncOptions(cache_dir=cache, timeline_clock="reference"),
+               progress=lambda f, m: msgs.append(m)).run()
+    assert not [m for m in msgs if "lendo" in m]
 
 
 def test_metadados_guardados(media, tmp_path, monkeypatch):
