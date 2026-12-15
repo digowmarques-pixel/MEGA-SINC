@@ -20,7 +20,8 @@
   var state = {
     engine: null, mode: "timeline", items: [], sequence: "", job: null, bgJob: null,
     prepared: {}, result: null, resultItems: [], opts: { order: [], colors: {} },
-    plan: null, syncedId: "", backupId: "", lastFiles: [], applying: false
+    plan: null, syncedId: "", backupId: "", lastFiles: [], applying: false,
+    pendingReapply: false, seqInfo: {}, runInfo: {}, engineVer: "", engineOld: false
   };
 
   /* ---------------------------------------------------- ponte com o Premiere */
@@ -50,6 +51,7 @@
   /* -------------------------------------------------------------- motor */
   function refreshEngine() {
     state.engine = Engine.findEngine(store.get("engine", ""));
+    checkEngine();
     var el = $("engineStatus");
     if (state.engine) {
       el.className = "engine";
@@ -88,12 +90,29 @@
   }
 
   function readSource() {
-    var call = state.mode === "timeline" ? "MegaSinc.readTimeline()" : "MegaSinc.getSelection()";
+    var timeline = state.mode === "timeline";
+    var call = timeline ? "MegaSinc.readTimeline()" : "MegaSinc.getSelection()";
     return host(call).then(function (r) {
       if (!r.ok) { throw new Error(r.error); }
-      state.items = r.items;
+      var items = r.items || [];
+      var info = { fps: r.fps || 0, foreign: r.foreign || 0, foreignNames: r.foreignNames || [],
+                   pieces: r.pieces || 0, appVersion: r.appVersion || "", proxies: 0, offline: 0 };
+      if (timeline) {
+        var kept = [];
+        items.forEach(function (it) {
+          // imagem parada não tem áudio para sincronizar: conta como "não é mídia"
+          if (Engine.isStill(it.path)) { info.foreign++; return; }
+          // original offline com proxy anexado: o áudio é analisado pelo proxy
+          if (it.offline && it.proxy) { it.original = it.path; it.path = it.proxy; info.proxies++; }
+          else if (it.offline) { info.offline++; }
+          kept.push(it);
+        });
+        items = kept;
+      }
+      state.items = items;
       state.sequence = r.sequence || "";
-      return r.items;
+      state.seqInfo = info;
+      return items;
     });
   }
 
@@ -122,12 +141,16 @@
   /* Leve de propósito: a cada ciclo só pede ao Premiere uma assinatura barata (contagem
      de clipes por trilha). A timeline só é lida por inteiro quando a assinatura mudou e
      ficou parada por um ciclo (o usuário parou de mexer). */
-  var bg = { pending: null, scanned: null, pos: null, quietAt: 0 };
+  var bg = { pending: null, scanned: null, pos: null, quietAt: 0, retryAt: 0 };
+  var BG_RETRY_MS = 5 * 60 * 1000;   // depois de uma falha, só tenta de novo em 5 min
+  function isPrepared(p) { return !!state.prepared[Engine.keyOf(p)]; }
+  function markPrepared(p) { state.prepared[Engine.keyOf(p)] = true; }
   var PLAY_PAUSE_MS = 8000;      // depois do play/arrasto, espera isso antes de voltar a ouvir
   function resetBackground() { bg.pending = null; bg.scanned = null; }
   function backgroundTick() {
-    if (store.get("auto", "1") !== "1" || state.job || !state.engine ||
+    if (store.get("auto", "1") !== "1" || state.job || !state.engine || state.engineOld ||
         document.hidden || $("viewMain").classList.contains("hidden")) { return; }
+    if (Date.now() < bg.retryAt) { return; }
     var call = state.mode === "timeline" ? "MegaSinc.timelineStamp()" : "MegaSinc.selectionStamp()";
     host(call).then(function (r) {
       if (!r.ok || state.job) { return; }
@@ -159,17 +182,23 @@
         return;
       }
       var todo = items.map(function (it) { return it.path; })
-        .filter(function (p) { return !state.prepared[p]; });
+        .filter(function (p) { return !isPrepared(p); });
       if (!todo.length) { setBg(readyText(items.length), "ready"); return; }
       setBg("Ouvindo " + todo.length + " clipe(s) em segundo plano…", "busy");
       var job = state.bgJob = Engine.runPrepare(state.engine, todo, function (f, file) {
-        if (file) { state.prepared[file] = true; }          // cada arquivo pronto fica guardado
+        if (file) { markPrepared(file); }                   // cada arquivo pronto fica guardado
         setBg("Ouvindo em segundo plano… " + Math.round(f * 100) + "%", "busy");
       });
       job.promise.then(function () {
-        todo.forEach(function (p) { state.prepared[p] = true; });
+        todo.forEach(markPrepared);
         setBg(readyText(items.length), "ready");
-      }, function () { bg.scanned = null; }).then(function () { if (state.bgJob === job) { state.bgJob = null; } });
+      }, function (e) {
+        bg.scanned = null;
+        if (!e || e.message !== "Cancelado.") {         // falha de verdade: não fica insistindo
+          bg.retryAt = Date.now() + BG_RETRY_MS;
+          if (state.bgJob === job) { setBg("", ""); }
+        }
+      }).then(function () { if (state.bgJob === job) { state.bgJob = null; } });
     }, function () { bg.scanned = null; });
   }
 
@@ -186,14 +215,25 @@
     e.classList.remove("hidden");
   }
 
+  function savedColors() {
+    try { return JSON.parse(store.get("colors", "{}")) || {}; } catch (e) { return {}; }
+  }
+  function rememberColor(name, color) {
+    var c = savedColors();
+    c[name] = color;
+    store.set("colors", JSON.stringify(c));
+  }
+
   function planFor(result, items) {
     state.opts.closeGaps = $("gaps").value !== "real";
+    state.opts.fps = state.runInfo.fps || 0;       // posições exatas nos quadros da sequência
     var first = Engine.buildTimelinePlan(result, items, null, state.opts);
-    var ci = 0, ri = 0;                       // cores padrão para aparelhos novos
+    var ci = 0, ri = 0, saved = savedColors();     // cor lembrada do aparelho, senão a padrão
     first.devices.forEach(function (d) {
       if (state.opts.colors[d.name] === undefined) {
-        state.opts.colors[d.name] = d.video ? CAM_COLORS[ci++ % CAM_COLORS.length]
-                                            : REC_COLORS[ri++ % REC_COLORS.length];
+        var def = d.video ? CAM_COLORS[ci++ % CAM_COLORS.length] : REC_COLORS[ri++ % REC_COLORS.length];
+        var mine = saved[d.name];
+        state.opts.colors[d.name] = (typeof mine === "number" && mine >= 0 && mine < LABELS.length) ? mine : def;
       }
     });
     var plan = Engine.buildTimelinePlan(result, items, null, state.opts);
@@ -201,6 +241,19 @@
     plan.trimAudio = $("trimAudio").value === "1";
     plan.cameraChannels = +$("camChannels").value || 0;
     return plan;
+  }
+
+  /* Nada sincronizou: explica o motivo mais comum em vez de bagunçar a sequência. */
+  function nothingSynced(res) {
+    var counts = {}, order = [];
+    (res.clips || []).forEach(function (c) {
+      var m = c.message || c.status || "sem motivo informado";
+      if (!counts[m]) { counts[m] = 0; order.push(m); }
+      counts[m]++;
+    });
+    order.sort(function (a, b) { return counts[b] - counts[a]; });
+    return "Nenhum clipe sincronizou, então nada foi alterado no Premiere. Motivo: " +
+      order.slice(0, 3).map(function (m) { return counts[m] + "× " + m; }).join("; ") + ".";
   }
 
   function sync() {
@@ -221,6 +274,8 @@
       });
       state.lastFiles = items.map(function (it) { return it.path; });
       state.resultItems = items;
+      state.runInfo = JSON.parse(JSON.stringify(state.seqInfo || {}));
+      state.runSeq = state.seqInfo || {};
       state.opts = { order: [], colors: {} };
       $("progressBox").classList.remove("hidden");
       setProgress(0, "Preparando…");
@@ -237,13 +292,31 @@
       updateButtons();
       return state.job.promise;
     }).then(function (res) {
+      state.lastFiles.forEach(markPrepared);
+      // nada sincronizou: avisa e não mexe em nada (nem reorganiza nem cria sequência)
+      if (!res.synced) { state.result = null; throw new Error(nothingSynced(res)); }
       state.result = res;
-      state.lastFiles.forEach(function (p) { state.prepared[p] = true; });
       if (state.mode === "timeline") {
         setProgress(1, "Reorganizando a sequência no Premiere…");
         state.plan = planFor(res, state.resultItems);
+        // Clipes aparados ou com velocidade alterada: duração na timeline diferente da
+        // duração real do arquivo (cada arquivo volta inteiro, na velocidade normal).
+        var realDur = {}, changed = 0;
+        (res.clips || []).forEach(function (c) { realDur[Engine.keyOf(c.path)] = c.duration || 0; });
+        state.resultItems.forEach(function (it) {
+          var d = realDur[Engine.keyOf(it.path)];
+          if (d > 0 && it.dur > 0 && Math.abs(it.dur - d) > Math.max(0.5, d * 0.02)) { changed++; }
+        });
+        state.runInfo.pieces = (state.runSeq.pieces || 0) + changed;
+        // Itens que o painel não consegue recolocar (títulos, gráficos, clipes cortados):
+        // a cópia "(original)" é feita mesmo com a opção desligada — e é uma cópia nova,
+        // do estado de agora —, para nada se perder.
+        var wantBackup = store.get("backup", "1") === "1";
+        var mustBackup = (state.runInfo.foreign || 0) > 0 || (state.runInfo.pieces || 0) > 0;
+        state.runInfo.forcedBackup = mustBackup && !wantBackup;
         return host("MegaSinc.applyTimeline(" + q(JSON.stringify(state.plan)) + "," +
-          (store.get("backup", "1") === "1" ? "true" : "false") + ")").then(function (r) {
+          ((wantBackup || mustBackup) ? "true" : "false") + "," + (mustBackup ? "true" : "false") +
+          ")").then(function (r) {
           if (!r.ok) { throw new Error(r.error); }
           state.syncedId = r.sequenceId || "";
           state.backupId = r.backupId || "";
@@ -308,6 +381,7 @@
         "vazias à sequência (botão direito no cabeçalho das trilhas › Adicionar trilhas) e " +
         "sincronize de novo.";
     }
+    renderNotes(imp);
     renderList(res);
     $("clipList").classList.toggle("hidden", !bad.length);
     $("lnkList").textContent = bad.length ? "esconder lista" : "mostrar lista";
@@ -318,6 +392,53 @@
     $("liveStatus").textContent = "";
     if (state.mode === "timeline") { renderDevices(); }
     show("viewReport");
+  }
+
+  /* Avisos do que mudou além da sincronia (nada some sem o usuário saber). */
+  function renderNotes(imp) {
+    var info = state.mode === "timeline" ? (state.runInfo || {}) : {};
+    var notes = [];
+    var orig = imp.backup ? "“" + imp.backup + "”" : "a cópia (original)";
+    if (imp.lost > 0) {
+      notes.push(["bad", "O Premiere removeu " + imp.lost + " clipe(s) ao limpar as trilhas vazias. " +
+        "Desfaça (Ctrl+Z) ou use " + orig + " e sincronize de novo."]);
+    }
+    if (imp.partial && imp.partial.length) {
+      notes.push(["bad", imp.partial.length + " clipe(s) entraram cortados (subclipe ou marcas de " +
+        "entrada/saída que não puderam ser limpas) e a sincronia deles pode estar errada: " +
+        imp.partial.slice(0, 3).join(", ") + (imp.partial.length > 3 ? "…" : "") + "."]);
+    }
+    if (imp.mismatches && imp.mismatches.length && /^24\.2(\.|$)/.test(imp.appVersion || "")) {
+      notes.push(["bad", "O Premiere 24.2 tem um defeito conhecido ao colocar clipes por script " +
+        "(corrigido na 24.3). Atualize o Premiere e sincronize de novo."]);
+    }
+    if (info.foreign > 0) {
+      notes.push(["", info.foreign + " item(ns) que não são arquivos de áudio/vídeo (títulos, gráficos, " +
+        "imagens, sequências aninhadas) não voltaram para a sequência. Estão em " + orig + "."]);
+    }
+    if (info.pieces > 0) {
+      notes.push(["", info.pieces + " clipe(s) estavam cortados, repetidos ou com a velocidade " +
+        "alterada: cada arquivo voltou inteiro, uma vez só. O estado anterior está em " + orig + "."]);
+    }
+    if (info.forcedBackup) {
+      notes.push(["", "A cópia (original) foi criada mesmo com a opção desligada, para não perder esses itens."]);
+    }
+    if (imp.marksCleared > 0) {
+      notes.push(["", "As marcas de entrada/saída de " + imp.marksCleared + " clipe(s) foram " +
+        "removidas para eles entrarem inteiros."]);
+    }
+    if (info.proxies > 0) {
+      notes.push(["", info.proxies + " clipe(s) com a mídia original offline foram analisados pelo proxy."]);
+    }
+    var ul = $("notes");
+    ul.innerHTML = "";
+    notes.forEach(function (n) {
+      var li = document.createElement("li");
+      li.className = n[0];
+      li.textContent = n[1];
+      ul.appendChild(li);
+    });
+    ul.classList.toggle("hidden", !notes.length);
   }
 
   function renderList(res) {
@@ -372,6 +493,7 @@
       dot.title = "Cor: " + (color !== undefined ? LABELS[color][0] : "—") + " (clique para trocar)";
       dot.addEventListener("click", function () {
         state.opts.colors[d.name] = ((color === undefined ? -1 : color) + 1) % LABELS.length;
+        rememberColor(d.name, state.opts.colors[d.name]);
         reapply();
       });
       li.querySelector(".up").addEventListener("click", function () { move(d, -1); });
@@ -395,7 +517,10 @@
 
   /* reaplica o plano na sequência sincronizada (ajustes ao vivo) */
   function reapply() {
-    if (state.applying || !state.result || state.mode !== "timeline") { return; }
+    if (!state.result || state.mode !== "timeline") { return; }
+    // ajuste pedido enquanto outro ainda está sendo aplicado: fica na fila (antes era
+    // ignorado e a tela mostrava uma opção que a sequência não tinha)
+    if (state.applying) { state.pendingReapply = true; return; }
     state.applying = true;
     $("liveStatus").textContent = "atualizando…";
     store.set("camAudio", $("camAudio").value);
@@ -410,11 +535,15 @@
       $("btnShowSynced").classList.add("active");
       $("btnShowOriginal").classList.remove("active");
       $("liveStatus").textContent = r.trimmed === null && state.plan.trimAudio
-        ? "✖ corte ao vídeo não suportado nesta versão" : "✔ atualizado";
+        ? "✖ corte ao vídeo não disponível nesta sequência" : "✔ atualizado";
+      if (r.lost > 0) { $("liveStatus").textContent = "✖ o Premiere removeu " + r.lost + " clipe(s): desfaça (Ctrl+Z)"; }
       renderDevices();
     }).catch(function (e) {
       $("liveStatus").textContent = "✖ " + (e.message || e);
-    }).then(function () { state.applying = false; });
+    }).then(function () {
+      state.applying = false;
+      if (state.pendingReapply) { state.pendingReapply = false; reapply(); }
+    });
   }
 
   function showSequence(original) {
@@ -472,6 +601,38 @@
       state.prepared = {};
       $("cacheSize").textContent = (r.bytes / 1e6).toFixed(1) + " MB";
     }, function (e) { $("cacheSize").textContent = "✖ " + e.message; });
+  }
+
+  /* ---------------------------------------------- app e painel na mesma versão */
+  function notice(text, button, onClick) {
+    $("noticeText").textContent = text;
+    var b = $("btnNotice");
+    b.classList.toggle("hidden", !button);
+    b.textContent = button || "";
+    b.onclick = onClick || null;
+    $("noticeBar").classList.remove("hidden");
+  }
+  function checkEngine() {
+    state.engineOld = false;
+    $("noticeBar").classList.add("hidden");
+    if (!state.engine) { return; }
+    Engine.engineVersion(state.engine).then(function (v) {
+      state.engineVer = v;
+      var cmp = Engine.compareVersions(v, Engine.VERSION);
+      if (cmp < 0) {
+        // painel mais novo que o app: a escuta em segundo plano fica desligada
+        state.engineOld = true;
+        notice("O app Mega Sinc instalado é o " + v + " e este painel é o " + Engine.VERSION +
+               ". Atualize o app.", "Baixar", function () { Engine.openUrl(Engine.RELEASES_PAGE); });
+      } else if (cmp > 0) {
+        // app mais novo que o painel (comum no Mac): o próprio app atualiza o painel
+        Engine.updatePanel(state.engine).then(function (r) {
+          if (r && r.updated) {
+            notice("Painel atualizado para a versão " + (r.panel || v) + ". Feche e abra o Premiere.");
+          }
+        }, function () { /* sem permissão: segue como está e tenta na próxima vez */ });
+      }
+    }, function () { /* não deu para perguntar a versão: segue */ });
   }
 
   /* ------------------------------------------------- aviso de versão nova */

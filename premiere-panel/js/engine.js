@@ -11,7 +11,7 @@
   var path = nodeRequire("path");
   var childProcess = nodeRequire("child_process");
 
-  var VERSION = "1.7.2";                 // igual ao ExtensionBundleVersion do manifest
+  var VERSION = "1.8.0";                 // igual ao ExtensionBundleVersion do manifest
   var RELEASES_API = "https://api.github.com/repos/digowmarques-pixel/MEGA-SINC/releases/latest";
   var RELEASES_PAGE = "https://github.com/digowmarques-pixel/MEGA-SINC/releases/latest";
 
@@ -43,6 +43,12 @@
       if (IS_WIN && fs.existsSync(c) && fs.statSync(c).isDirectory()) {
         c = path.join(c, "megasinc-cli.exe");
       }
+      // no Windows o motor é o megasinc-cli.exe; o MegaSinc.exe é a janela do app e não
+      // conversa com o painel: se escolheram ele, usa o vizinho certo
+      if (IS_WIN && /megasinc\.exe$/i.test(c)) {
+        var sib = path.join(path.dirname(c), "megasinc-cli.exe");
+        if (fs.existsSync(sib)) { c = sib; }
+      }
       if (fs.existsSync(c)) { return [c]; }
     }
     var list = candidates();
@@ -52,10 +58,35 @@
     return null;
   }
 
+  var tempCleaned = false;
   function tempDir() {
     var d = path.join(os.tmpdir(), "megasinc-panel");
     if (!fs.existsSync(d)) { fs.mkdirSync(d, { recursive: true }); }
+    if (!tempCleaned) {                  // uma vez por sessão: apaga restos com mais de 1 dia
+      tempCleaned = true;
+      try {
+        fs.readdirSync(d).forEach(function (f) {
+          var fp = path.join(d, f);
+          try { if (Date.now() - fs.statSync(fp).mtimeMs > 86400000) { fs.unlinkSync(fp); } } catch (e) { /* ignora */ }
+        });
+      } catch (e2) { /* ignora */ }
+    }
     return d;
+  }
+
+  /* Encerra o motor E o que ele abriu (ffmpeg). No Windows, matar só o processo pai
+     deixava o ffmpeg lendo a mídia sozinho. */
+  function killTree(child) {
+    if (!child || child.exitCode !== null) { return; }
+    if (IS_WIN && child.pid) {
+      try {
+        var tk = childProcess.spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"],
+          { windowsHide: true, stdio: "ignore" });
+        tk.on("error", function () { try { child.kill(); } catch (e) { /* ignora */ } });
+        return;
+      } catch (e2) { /* cai no kill simples */ }
+    }
+    try { child.kill(); } catch (e3) { /* ignora */ }
   }
 
   /*
@@ -116,7 +147,7 @@
     });
     return {
       promise: promise,
-      cancel: function () { cancelled = true; try { child.kill(); } catch (e) { /* ignora */ } }
+      cancel: function () { cancelled = true; killTree(child); }
     };
   }
 
@@ -152,7 +183,7 @@
       });
     });
     return { promise: promise,
-             cancel: function () { cancelled = true; try { child.kill(); } catch (e) { /* ignora */ } } };
+             cancel: function () { cancelled = true; killTree(child); } };
   }
 
   /* Análise em segundo plano: prepara o áudio (cache) sem sincronizar. */
@@ -173,14 +204,41 @@
 
   /* Abre o app Mega Sinc com os arquivos (para ajustes manuais e player). */
   function openInApp(command, files) {
+    var child;
     if (IS_MAC) {
       var app = command[0].replace(/\/Contents\/MacOS\/[^/]+$/, "");
-      childProcess.spawn("open", ["-a", app, "--args"].concat(files), { detached: true });
+      child = childProcess.spawn("open", ["-a", app, "--args"].concat(files),
+        { detached: true, stdio: "ignore" });
     } else {
       var exe = command[0].replace(/megasinc-cli\.exe$/i, "MegaSinc.exe");
-      childProcess.spawn(exe, files, { detached: true, windowsHide: false });
+      child = childProcess.spawn(exe, files, { detached: true, stdio: "ignore", windowsHide: false });
     }
+    child.on("error", function () { /* app não encontrado: nada a fazer */ });
+    child.unref();
   }
+
+  /* Versão do motor instalado ("1.8.0"); rejeita se não der para perguntar. */
+  function engineVersion(command) {
+    return new Promise(function (resolve, reject) {
+      var out = "";
+      var child = childProcess.spawn(command[0], command.slice(1).concat(["--version"]), { windowsHide: true });
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", function (c) { out += c; });
+      child.on("error", reject);
+      child.on("close", function () {
+        var m = /(\d+\.\d+(?:\.\d+)?)/.exec(out);
+        if (m) { resolve(m[1]); } else { reject(new Error("versão do motor desconhecida")); }
+      });
+    });
+  }
+
+  /* Pede ao motor para atualizar o painel instalado (quando o app é mais novo). */
+  function updatePanel(command) {
+    return runMachine(command, ["install-panel", "--if-outdated", "--machine"]).promise;
+  }
+
+  var STILL_EXT = /\.(png|jpe?g|tiff?|psd|ai|eps|gif|bmp|tga|exr|dpx|webp|heic|svg|pdf)$/i;
+  function isStill(p) { return STILL_EXT.test(String(p)); }
 
   function keyOf(p) { return String(p).replace(/\\/g, "/").toLowerCase(); }
 
@@ -237,12 +295,29 @@
     }
     var unsyncedAt = end > 0 ? end + gap : 0;
     var cursor = unsyncedAt;
+    var covered = {};
+    raw.forEach(function (r) { covered[keyOf(r.path)] = true; });
     (result.clips || []).forEach(function (c) {
       if (c.synced) { return; }
+      var it0 = info[keyOf(c.path)];
+      var dur = c.duration || (it0 && it0.dur) || 1;
+      covered[keyOf(c.path)] = true;
       raw.push({ path: c.path, video: !!c.has_video, lane: laneOf(c.track, 0, c.has_video),
-                 time: cursor, duration: c.duration || 1, unsynced: true,
+                 time: cursor, duration: dur, unsynced: true,
                  message: c.message || c.status, name: c.name });
-      cursor += (c.duration || 1) + gap;
+      cursor += dur + gap;
+    });
+    // Clipes da sequência que o motor não devolveu (não deveria acontecer): nunca somem.
+    // Voltam no fim, marcados, na trilha "Fora da análise".
+    items.forEach(function (it) {
+      if (covered[keyOf(it.path)]) { return; }
+      covered[keyOf(it.path)] = true;
+      var isVideo = String(it.track || "V").charAt(0) === "V";
+      var dur = it.dur || 5;
+      raw.push({ path: it.path, video: isVideo, lane: laneOf("Fora da análise", 0, isVideo),
+                 time: cursor, duration: dur, unsynced: true,
+                 message: "o motor não analisou este arquivo", name: it.name });
+      cursor += dur + gap;
     });
     // câmeras e gravadores em ordem de nome (CAM 01, CAM 02...), sub-faixas juntas
     function sortLanes(list, nSynced) {
@@ -265,13 +340,18 @@
     raw.forEach(function (r) { r.lane = (r.video ? cm : rm)[r.lane]; });
     cam = cm[cm.length - 1];
     rec = rm[rm.length - 1];
-    var plan = { items: [], missing: [], unsyncedAt: unsyncedAt };
+    // Tudo cai exatamente num quadro da sequência (arredondado: erro máximo de meio
+    // quadro, igual ao XML). Sem isso os clipes podiam ficar "entre quadros".
+    var fps = opts.fps > 0 ? opts.fps : 0;
+    var snap = function (t) { return fps ? Math.round(t * fps) / fps : t; };
+    var plan = { items: [], missing: [], unsyncedAt: snap(unsyncedAt), fps: fps };
     raw.forEach(function (r) {
       var it = info[keyOf(r.path)];
       if (!it) { plan.missing.push(r.path); return; }
       r.nodeId = it.nodeId;
       r.name = it.name || r.name || "";
       r.ach = it.ach === undefined ? 1 : it.ach;
+      if (fps) { r.frame = Math.round(r.time * fps); r.time = r.frame / fps; }
       plan.items.push(r);
     });
     // tamanho do bloco de áudio de cada câmera/gravador
@@ -382,6 +462,8 @@
   var api = { findEngine: findEngine, runSync: runSync, openInApp: openInApp,
               candidates: candidates, buildTimelinePlan: buildTimelinePlan,
               runMachine: runMachine, runPrepare: runPrepare, cacheInfo: cacheInfo,
+              keyOf: keyOf, killTree: killTree, engineVersion: engineVersion,
+              updatePanel: updatePanel, isStill: isStill,
               VERSION: VERSION, RELEASES_PAGE: RELEASES_PAGE, compareVersions: compareVersions,
               checkUpdate: checkUpdate, openUrl: openUrl };
   if (typeof module !== "undefined" && module.exports) { module.exports = api; }

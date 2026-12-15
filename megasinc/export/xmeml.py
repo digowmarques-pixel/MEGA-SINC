@@ -8,6 +8,7 @@ arredondada para o quadro mais próximo (erro máximo de meio quadro).
 from __future__ import annotations
 
 import math
+import os
 import xml.etree.ElementTree as ET
 from fractions import Fraction
 from pathlib import Path
@@ -18,7 +19,16 @@ from ..timeline import Timeline
 
 
 def path_url(path: str) -> str:
-    p = Path(path).resolve().as_posix()
+    """URL do arquivo como o Premiere escreve nos XMLs:
+         C:\\job\\a.mov           -> file://localhost/C:/job/a.mov
+         \\\\servidor\\pasta\\a.mov -> file://servidor/pasta/a.mov   (caminho de rede)
+         /Volumes/job/a.mov       -> file://localhost/Volumes/job/a.mov
+    Sem resolver links nem unidades mapeadas: o caminho fica igual ao que o usuário usa
+    (Z:\\... continua Z:, em vez de virar o endereço do servidor)."""
+    p = os.path.abspath(path).replace("\\", "/")
+    if p.startswith("//") and not p.startswith("///"):
+        host, _, rest = p[2:].partition("/")
+        return "file://" + quote(host, safe="") + "/" + quote(rest, safe="/")
     if not p.startswith("/"):
         p = "/" + p                      # C:/x -> /C:/x
     return "file://localhost" + quote(p, safe="/:")

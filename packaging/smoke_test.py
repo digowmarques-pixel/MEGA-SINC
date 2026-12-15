@@ -1,0 +1,182 @@
+"""Teste do executável gerado, no sistema real (roda no GitHub Actions em Windows e Mac).
+
+Confere o que não dá para testar em Linux:
+  1. sincronização de ponta a ponta com o executável e o ffmpeg embutidos;
+  2. análise em segundo plano (prioridade baixa, leitura limitada);
+  3. o motor encerrado no meio da análise — como o painel do Premiere faz ao cancelar ou
+     pausar — leva o ffmpeg junto, e a sincronização seguinte do mesmo arquivo funciona
+     (sem "arquivo em uso");
+  4. versão e atualização do painel pela linha de comando.
+
+Uso:  python packaging/smoke_test.py <executável> [args iniciais...]
+      ex.: python packaging/smoke_test.py dist\\MegaSinc\\megasinc-cli.exe
+           python packaging/smoke_test.py python -m megasinc
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+from pathlib import Path
+
+import numpy as np
+
+CMD = sys.argv[1:]
+WIN = os.name == "nt"
+ROOT = Path(tempfile.mkdtemp(prefix="megasinc-smoke-"))
+MARK = "megasinc_longo_teste"
+ENV = dict(os.environ, TMPDIR=str(ROOT), TEMP=str(ROOT), TMP=str(ROOT),
+           MEGASINC_BG_BYTES="1000000")      # segundo plano bem lento: dá tempo de encerrar
+
+
+def say(msg: str) -> None:
+    print(msg, flush=True)
+
+
+def write_wav(path: Path, x: np.ndarray, sr: int = 48000) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes((np.clip(x, -1, 1) * 32767).astype("<i2").tobytes())
+
+
+def bursts(seconds: float, seed: int, sr: int = 48000) -> np.ndarray:
+    """Ruído em rajadas (parecido com fala/palmas): bom para a correlação."""
+    rng = np.random.default_rng(seed)
+    n = int(seconds * sr)
+    x = rng.standard_normal(n).astype(np.float32) * 0.02
+    t = 0.0
+    while t < seconds:
+        d = rng.uniform(0.05, 0.4)
+        i0, i1 = int(t * sr), min(n, int((t + d) * sr))
+        x[i0:i1] += rng.standard_normal(i1 - i0).astype(np.float32) * rng.uniform(0.1, 0.5)
+        t += d + rng.uniform(0.05, 0.8)
+    return x
+
+
+def run(args: list[str], timeout: float = 600) -> tuple[int, str, str]:
+    r = subprocess.run(CMD + args, capture_output=True, text=True, timeout=timeout, env=ENV,
+                       encoding="utf-8", errors="replace")
+    return r.returncode, r.stdout, r.stderr
+
+
+def result_of(stdout: str) -> dict:
+    for ln in reversed(stdout.strip().splitlines()):
+        try:
+            ev = json.loads(ln)
+        except ValueError:
+            continue
+        if ev.get("type") == "result":
+            return ev
+    raise AssertionError("o motor não devolveu resultado:\n" + stdout[-2000:])
+
+
+def ffmpeg_pids() -> list[int]:
+    if WIN:
+        ps = ("Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'ffmpeg*' -and "
+              "$_.CommandLine -like '*" + MARK + "*' } | ForEach-Object { $_.ProcessId }")
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True,
+                             text=True, timeout=180).stdout
+    else:
+        out = subprocess.run(["pgrep", "-f", "ffmpeg.*" + MARK], capture_output=True, text=True).stdout
+    return [int(x) for x in out.split() if x.strip().isdigit()]
+
+
+def kill_scenario(long_wav: Path, how: str) -> None:
+    proc = subprocess.Popen(CMD + ["prepare", "--machine", "--background", str(long_wav)], env=ENV,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        t0 = time.time()
+        while not ffmpeg_pids():
+            assert proc.poll() is None, "a análise terminou antes de dar tempo de encerrar"
+            assert time.time() - t0 < 120, "o ffmpeg não começou"
+            time.sleep(0.3)
+        if WIN:
+            cmd = ["taskkill", "/pid", str(proc.pid), "/F"] + (["/T"] if how == "arvore" else [])
+            subprocess.run(cmd, capture_output=True, timeout=60)
+        else:
+            proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=60)
+        t0 = time.time()
+        while ffmpeg_pids():
+            assert time.time() - t0 < 30, f"[{how}] o ffmpeg continuou rodando depois de o motor ser encerrado"
+            time.sleep(0.5)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        for pid in ffmpeg_pids():
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+    say(f"ok: motor encerrado ({how}) -> nenhum ffmpeg sobrando")
+
+
+def main() -> int:
+    say("comando: " + " ".join(CMD))
+    code, out, _ = run(["--version"])
+    assert code == 0 and out.strip()[:1].isdigit(), "versão: " + out
+    version = out.strip()
+    say("ok: versão " + version)
+
+    # 1) sincronização de ponta a ponta: a câmera começa 10 s depois do gravador
+    master = bursts(70, 1)
+    write_wav(ROOT / "job" / "gravador" / "REC_0001.wav", master)
+    cam = master[10 * 48000: 55 * 48000] * 0.5 + bursts(45, 2)[: 45 * 48000] * 0.02
+    write_wav(ROOT / "job" / "camera" / "CAMA_0001.wav", cam)
+    code, out, err = run(["sync", "--machine", "--no-clock", str(ROOT / "job")])
+    res = result_of(out)
+    assert res["version"] == version and res["synced"] == 2, (res["synced"], err[-800:])
+    pos = {c["name"]: c["position"] for c in res["clips"]}
+    off = pos["CAMA_0001.wav"] - pos["REC_0001.wav"]
+    assert abs(off - 10.0) < 0.02, f"posição errada: {off}"
+    say(f"ok: sincronização de ponta a ponta (câmera a {off:.3f} s do gravador)")
+
+    # 2) análise em segundo plano
+    code, out, err = run(["prepare", "--machine", "--background", str(ROOT / "job" / "camera" / "CAMA_0001.wav")])
+    res = result_of(out)
+    assert code == 0 and res["prepared"] == 1 and not res["failed"], (out[-500:], err[-500:])
+    say("ok: análise em segundo plano")
+
+    # 3) encerrar no meio: o ffmpeg vai junto e o cache continua utilizável
+    long_wav = ROOT / "longo" / (MARK + ".wav")
+    rng = np.random.default_rng(3)
+    long_wav.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(long_wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        for _ in range(10):                                   # 10 min; a ~10x leva ~1 min
+            w.writeframes((rng.standard_normal(48000 * 60) * 3000).astype("<i2").tobytes())
+    kill_scenario(long_wav, "arvore")          # como o painel faz (taskkill /T no Windows, SIGTERM no Mac)
+    if WIN:
+        kill_scenario(long_wav, "so o motor")  # só o processo do motor: o Job Object leva o ffmpeg
+    lst = ROOT / "lista.txt"
+    lst.write_text(str(long_wav) + "\n" + str(ROOT / "job" / "gravador" / "REC_0001.wav") + "\n",
+                   encoding="utf-8")
+    code, out, err = run(["sync", "--machine", "--no-clock", "--list", str(lst)])
+    res = result_of(out)
+    bad = [c for c in res["clips"] if c["status"] == "erro"]
+    assert not bad, "erro depois de uma análise interrompida: " + json.dumps(bad, ensure_ascii=False)
+    cache = ROOT / "mega_sinc_cache"
+    assert any(cache.glob("*.pcm")), "cache vazio"
+    say("ok: depois de interromper, o mesmo arquivo é analisado sem erro")
+
+    # 4) painel: consulta de atualização (não instala nada se não houver painel)
+    code, out, err = run(["install-panel", "--if-outdated", "--machine"])
+    res = result_of(out)
+    assert code == 0 and res["version"] == version and "updated" in res, out
+    say("ok: consulta de atualização do painel (" + str(res.get("bundled")) + ")")
+    say("TUDO CERTO")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

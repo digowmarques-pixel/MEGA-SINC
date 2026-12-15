@@ -48,6 +48,12 @@ Root: HKCU; Subkey: "Software\Adobe\CSXS.10"; ValueType: string; ValueName: "Pla
 Root: HKCU; Subkey: "Software\Adobe\CSXS.11"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"; Tasks: premierepanel
 Root: HKCU; Subkey: "Software\Adobe\CSXS.12"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"; Tasks: premierepanel
 Root: HKCU; Subkey: "Software\Adobe\CSXS.13"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"; Tasks: premierepanel
+Root: HKCU; Subkey: "Software\Adobe\CSXS.14"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"; Tasks: premierepanel
+Root: HKCU; Subkey: "Software\Adobe\CSXS.15"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"; Tasks: premierepanel
+Root: HKCU; Subkey: "Software\Adobe\CSXS.16"; ValueType: string; ValueName: "PlayerDebugMode"; ValueData: "1"; Tasks: premierepanel
 
 [Run]
-Filename: "{app}\MegaSinc.exe"; Description: "{cm:LaunchProgram,Mega Sinc}"; Flags: nowait postinstall skipifsilent
+; o app abre com a conta de quem usa o computador (não a do administrador que autorizou a
+; instalação) e garante o painel do Premiere no perfil certo
+Filename: "{app}\MegaSinc.exe"; Parameters: "--ensure-panel"; Description: "{cm:LaunchProgram,Mega Sinc}"; Flags: nowait postinstall skipifsilent; Tasks: premierepanel
+Filename: "{app}\MegaSinc.exe"; Description: "{cm:LaunchProgram,Mega Sinc}"; Flags: nowait postinstall skipifsilent; Tasks: not premierepanel

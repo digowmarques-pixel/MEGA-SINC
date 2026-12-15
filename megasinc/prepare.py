@@ -10,8 +10,8 @@ from typing import Callable, Optional
 
 import numpy as np
 
-from .analysis import compute_features
-from .media import ANALYSIS_SR, cache_key, extract_pcm, open_pcm, probe
+from .analysis import HOP, N_BANDS, NFFT, compute_features
+from .media import ANALYSIS_SR, cache_key, extract_pcm, open_pcm, probe, replace_file
 from .project import Clip
 
 WAVE_RATE = 100   # pontos de forma de onda por segundo
@@ -33,6 +33,41 @@ def compute_waveform(pcm: np.ndarray, rate: int = WAVE_RATE) -> np.ndarray:
     if ref <= 0:
         ref = 1.0
     return np.clip(out / ref, 0, 1).astype(np.float16)
+
+
+def save_npy(path: Path, arr: np.ndarray) -> None:
+    """Grava de forma atômica: se o processo for encerrado no meio (o painel do Premiere
+    cancela análises a toda hora), não sobra um arquivo pela metade no cache."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+    try:
+        with open(tmp, "wb") as f:
+            np.save(f, arr)
+        replace_file(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def load_npy(path: Path) -> Optional[np.ndarray]:
+    """Lê do cache; arquivo quebrado é apagado e tratado como "não existe"."""
+    if not path.exists():
+        return None
+    try:
+        return np.load(path)
+    except Exception:  # noqa: BLE001
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return None
+
+
+def _features_fit(feat: np.ndarray, n_samples: int) -> bool:
+    """As features guardadas correspondem a este áudio?"""
+    expected = 0 if n_samples < NFFT else 1 + (n_samples - NFFT) // HOP
+    return feat.ndim == 2 and feat.shape[0] == N_BANDS and feat.shape[1] == expected
 
 
 def cache_paths(clip: Clip, cache_dir: Path, channel: Optional[int] = None):
@@ -61,19 +96,20 @@ def prepare_clip(clip: Clip, cache_dir: Path, cancel: Optional[threading.Event] 
     if not pcm_path.exists():
         extract_pcm(clip.info, pcm_path, cancel=cancel, progress=rep, channel=channel)
     else:
-        os.utime(pcm_path)
+        try:
+            os.utime(pcm_path)                 # marca como usado (limpeza por idade)
+        except OSError:
+            pass
     pcm = open_pcm(pcm_path)
-    if feat_path.exists():
-        feat = np.load(feat_path)
-    else:
+    feat = load_npy(feat_path)
+    if feat is None or not _features_fit(feat, len(pcm)):
         feat = compute_features(pcm)
-        np.save(feat_path, feat)
+        save_npy(feat_path, feat)
     if clip.wave is None:
-        if wave_path.exists():
-            clip.wave = np.load(wave_path)
-        else:
+        clip.wave = load_npy(wave_path)
+        if clip.wave is None:
             clip.wave = compute_waveform(pcm)
-            np.save(wave_path, clip.wave)
+            save_npy(wave_path, clip.wave)
     if len(pcm) and not clip.info.has_video:
         clip.info.duration = len(pcm) / ANALYSIS_SR   # duração exata
     clip.prep = 1.0

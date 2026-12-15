@@ -54,6 +54,18 @@ jobs:
         if: runner.os == 'Windows'
         run: dist\MegaSinc\megasinc-cli.exe info
 
+      # Sincroniza de verdade com o executável gerado e confere, no sistema real, que
+      # encerrar o motor no meio da análise leva o ffmpeg junto (cancelar/pausar no painel).
+      - name: Teste do executável no sistema real (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 15
+        run: python packaging/smoke_test.py "dist/Mega Sinc.app/Contents/MacOS/MegaSinc"
+
+      - name: Teste do executável no sistema real (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 15
+        run: python packaging/smoke_test.py dist\MegaSinc\megasinc-cli.exe
+
       - name: DMG (macOS)
         if: runner.os == 'macOS'
         run: |

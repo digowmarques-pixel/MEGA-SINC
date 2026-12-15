@@ -17,6 +17,8 @@ Arraste as pastas do job, clique em **Sincronizar** e exporte a timeline pronta 
 
 - **Agrupamento automático** dos arquivos por aparelho (pasta + prefixo do nome:
   `CAM_A_0001.MOV`, `ZOOM0003.WAV`, `GX010123.MP4`…). Corrija arrastando clipes entre faixas.
+  Duas câmeras copiadas para a **mesma pasta** também são reconhecidas (pela numeração dos
+  arquivos e pelo horário gravado pela câmera) e separadas em faixas.
 - **Sincronização em duas etapas**
   1. *Grosseira:* envelope de ataques em 5 bandas a 100 Hz + correlação cruzada via FFT —
      robusta a microfones diferentes, EQ, ruído e reverberação; arquivos de horas em segundos.
@@ -73,7 +75,20 @@ Sincronize sem sair do Premiere (2022 ou mais novo, Mac e Windows):
 
 **Análise em segundo plano** — com o painel aberto, o Mega Sinc "ouve" os clipes da sequência
 (ou da seleção) assim que eles aparecem e guarda a análise; quando você clica, a sincronia leva
-segundos. O logo anima enquanto ele ouve.
+segundos. O logo anima enquanto ele ouve. A escuta é leve de propósito: um arquivo por vez,
+prioridade mínima, leitura limitada (mais ainda com mídia em servidor) e pausa enquanto a
+timeline está tocando.
+
+**Nada some sem aviso** — o painel só recoloca arquivos de áudio/vídeo. Se a sequência tiver
+títulos, gráficos, imagens, sequências aninhadas ou clipes cortados/repetidos, a cópia
+“(original)” é sempre guardada e o relatório diz o que ficou só nela. Mídia offline e
+arquivos que o motor não conseguiu ler voltam no fim, marcados com ✖ (se o original estiver
+offline e houver proxy anexado, o áudio é analisado pelo proxy). Se nenhum clipe sincronizar,
+a sequência não é tocada. Os clipes caem exatamente nos quadros da sequência.
+
+**App e painel na mesma versão** — o painel confere a versão do app: se o app for mais novo
+(no Mac ele é trocado arrastando para Aplicativos), o painel se atualiza sozinho e pede para
+reabrir o Premiere; se o app for mais antigo, avisa e oferece o download.
 
 **Relatório com ajustes ao vivo** (aplicados na hora na sequência):
 - sincronizados / tempo / não sincronizaram (com a lista);
@@ -92,6 +107,14 @@ horário das câmeras (opcional), tamanho da análise salva (Limpar) e local do 
 O painel usa o motor do app Mega Sinc instalado no computador. Ele é uma extensão CEP em
 `premiere-panel/`; a instalação ativa o carregamento de extensões não assinadas
 (`PlayerDebugMode`) do Premiere.
+
+**Compatibilidade** — Premiere Pro 2022 (22.0) em diante, incluindo as versões atuais. Usa a
+API de scripts oficial para ler e montar a sequência; criar/remover trilhas, dar nome às
+trilhas e o corte do áudio dos gravadores dependem do "QE" (interface interna do Premiere,
+sem garantia da Adobe), então cada uma dessas etapas é conferida depois de feita e o
+relatório avisa se algo não saiu como esperado. A Adobe planeja desativar painéis CEP por
+padrão no fim de 2028 e removê-los no fim de 2029 (datas-alvo); até lá o painel segue
+funcionando.
 
 ## Usar a partir do código-fonte
 

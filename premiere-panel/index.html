@@ -21,6 +21,11 @@
     <button id="btnUpdClose" class="icon" title="Lembrar na próxima versão">✕</button>
   </div>
 
+  <div id="noticeBar" class="updatebar hidden">
+    <span id="noticeText"></span>
+    <button id="btnNotice" class="small hidden"></button>
+  </div>
+
   <!-- ====================================================== tela principal -->
   <section id="viewMain" class="view">
     <button id="btnSync" class="bigsync" disabled>
@@ -47,6 +52,7 @@
         <a href="#" id="lnkList">mostrar lista</a></div>
     </div>
     <div id="summary" class="summary"></div>
+    <ul id="notes" class="notes hidden"></ul>
     <ul id="clipList" class="clips hidden"></ul>
 
     <div class="card timelineOnly" id="liveBox">

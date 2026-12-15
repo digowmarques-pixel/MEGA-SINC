@@ -44,6 +44,148 @@ _POPEN_KW: dict = {}
 if sys.platform == "win32":  # evita abrir janelas de console no Windows
     _POPEN_KW["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+# --------------------------------------------------------------------------
+# Processos filhos (ffmpeg): nunca podem ficar rodando sozinhos
+# --------------------------------------------------------------------------
+# Quando o painel do Premiere cancela (ou pausa) uma análise, ele encerra este processo
+# à força. Sem os cuidados abaixo o ffmpeg continuava lendo a mídia sozinho — e, no
+# Windows, segurava o arquivo de cache que a próxima análise ia gravar.
+_children: set = set()
+_tmp_files: set = set()     # temporários em gravação (apagados se o processo for encerrado)
+_children_lock = threading.Lock()
+_job_handle = None          # Windows: mantém o Job Object vivo enquanto o processo existir
+
+
+def _track_child(proc) -> None:
+    with _children_lock:
+        _children.add(proc)
+
+
+def _untrack_child(proc) -> None:
+    with _children_lock:
+        _children.discard(proc)
+
+
+def kill_children() -> None:
+    """Encerra todos os ffmpeg em andamento (usado ao receber SIGTERM)."""
+    with _children_lock:
+        procs = list(_children)
+    for p in procs:
+        try:
+            if p.poll() is None:
+                p.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def bind_children_to_process() -> bool:
+    """Faz os processos filhos morrerem junto com este, mesmo se ele for encerrado à
+    força. Windows: Job Object com "kill on close". Mac/Linux: trata o SIGTERM.
+    Só para os modos de linha de comando (sync/prepare): na interface gráfica os filhos
+    incluem programas abertos pelo usuário, que não podem morrer com o app."""
+    global _job_handle
+    if sys.platform != "win32":
+        try:
+            import signal
+
+            def _term(_sig, _frm):
+                kill_children()
+                for f in list(_tmp_files):
+                    try:
+                        os.unlink(f)
+                    except OSError:
+                        pass
+                os._exit(143)
+            signal.signal(signal.SIGTERM, _term)
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                        ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD),
+                        ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t),
+                        ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t),
+                        ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+        class _Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", _Basic), ("IoInfo", _IoCounters),
+                        ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int,
+                                                ctypes.c_void_p, wintypes.DWORD]
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        job = k32.CreateJobObjectW(None, None)
+        if not job:
+            return False
+        info = _Extended()
+        info.BasicLimitInformation.LimitFlags = 0x2000      # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+            return False
+        if not k32.AssignProcessToJobObject(job, k32.GetCurrentProcess()):
+            return False
+        _job_handle = job
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _lower_io_priority(proc) -> None:
+    """Windows: prioridade de disco "muito baixa" só para este ffmpeg. (O modo
+    PROCESS_MODE_BACKGROUND_BEGIN faria o mesmo, mas limita a memória do processo a
+    32 MB e deixa tudo muito lento.)"""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        val = ctypes.c_ulong(0)                              # IoPriorityVeryLow
+        ctypes.WinDLL("ntdll").NtSetInformationProcess(
+            ctypes.c_void_p(int(proc._handle)), 33, ctypes.byref(val), ctypes.sizeof(val))
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def replace_file(tmp: Path, dst: Path, tries: int = 6) -> None:
+    """os.replace tolerante. No Windows o destino pode estar aberto por outro processo
+    (outra análise do mesmo arquivo) ou o antivírus pode segurar o arquivo novo por um
+    instante. Se o destino já existir com conteúdo, vale o que está lá (o resultado é
+    sempre o mesmo para o mesmo arquivo de mídia)."""
+    tmp, dst = Path(tmp), Path(dst)
+    for k in range(tries):
+        try:
+            os.replace(tmp, dst)
+            return
+        except OSError:
+            try:
+                if dst.exists() and dst.stat().st_size > 0:
+                    tmp.unlink(missing_ok=True)
+                    return
+            except OSError:
+                pass
+            if k == tries - 1:
+                raise
+            time.sleep(0.15 * (k + 1))
+
+
 # Modo segundo plano (análise enquanto o usuário edita no Premiere): o ffmpeg roda com
 # prioridade mínima, um núcleo só e leitura do disco limitada, para não disputar a
 # mídia com o play do Premiere (principalmente em servidor de rede).
@@ -103,22 +245,41 @@ def is_network_path(path: str) -> bool:
     return any(ap == mp or ap.startswith(mp.rstrip("/") + "/") for mp, _ in _network_mounts())
 
 
+_INDEXED = ("mov", "mp4", "m4a", "3gp", "3g2", "mj2")   # o ffmpeg pula o vídeo sem ler
+
+
+def read_bytes_per_s(info: "MediaInfo") -> float:
+    """Bytes de arquivo lidos por segundo de mídia ao extrair só o áudio. Em MOV/MP4 o
+    ffmpeg usa o índice e pula os dados de vídeo: lê só o áudio. Nos outros formatos
+    (MTS, MXF, AVI, MKV...) precisa ler o arquivo inteiro."""
+    try:
+        size = os.path.getsize(info.path)
+    except OSError:
+        size = 0
+    total = size / info.duration if (size > 0 and info.duration > 0) else 0.0
+    fmt = (info.format_name or "").lower()
+    if info.has_video and any(k in fmt.split(",") for k in _INDEXED):
+        audio = info.audio_bitrate / 8.0
+        if audio <= 0:                                   # sem bitrate: supõe PCM 24 bits
+            audio = 48000 * 3 * max(1, info.audio_channels) * max(1, info.audio_streams)
+        audio = audio * 1.1 + 16e3
+        return min(total, audio) if total > 0 else audio
+    return total
+
+
 def _background_args(info: "MediaInfo") -> list[str]:
     """Opções de entrada do ffmpeg no modo segundo plano (antes do -i)."""
     if not BACKGROUND["on"]:
         return []
     args = ["-threads", "1"]
     if BACKGROUND["readrate_ok"]:
-        try:
-            size = os.path.getsize(info.path)
-        except OSError:
-            size = 0
-        if size > 0 and info.duration > 0:
+        per_s = read_bytes_per_s(info)
+        if per_s > 0:
             limit = BACKGROUND["bytes_per_s"]
             if is_network_path(info.path):
                 limit = min(limit, NETWORK_BYTES_PER_S)
-            rate = max(1.0, limit / (size / info.duration))
-            args += ["-readrate", f"{min(rate, 200.0):.2f}"]
+            rate = min(max(1.0, limit / per_s), 100.0)
+            args += ["-readrate", f"{rate:.2f}"]
     return args
 
 
@@ -338,6 +499,8 @@ class MediaInfo:
     # horário de início da gravação (epoch, s) e de onde veio: "meta" ou "file"
     created: Optional[float] = None
     created_src: str = ""
+    format_name: str = ""          # contêiner segundo o ffprobe (ex.: "mov,mp4,m4a,3gp,3g2,mj2")
+    audio_bitrate: float = 0.0     # bits/s somados de todas as trilhas de áudio
 
     def start_seconds(self) -> Fraction:
         """Início da mídia segundo o timecode/BWF embutido (0 se não houver)."""
@@ -483,8 +646,14 @@ def _probe_ffprobe(ffprobe: str, path: str) -> MediaInfo:
                 info.audio_bits = int(st.get("bits_per_raw_sample") or 0) or \
                     _bits_from_fmt(st.get("sample_fmt", ""), info.audio_codec)
                 a_start = _float(st.get("start_time"))
+            br = _float(st.get("bit_rate")) or 0.0
+            if br <= 0 and str(st.get("codec_name", "")).startswith("pcm_"):
+                bits = int(st.get("bits_per_sample") or 0) or 24
+                br = float(int(st.get("sample_rate") or 48000) * int(st.get("channels") or 2) * bits)
+            info.audio_bitrate += br
             if st.get("duration"):
                 durations.append(float(st["duration"]))
+    info.format_name = str(fmt.get("format_name") or "")
     if fmt.get("duration"):
         info.duration = float(fmt["duration"])
     elif durations:
@@ -564,17 +733,39 @@ def default_cache_dir() -> Path:
     return d
 
 
-def cleanup_cache(cache_dir: Path, max_age_days: float = 7) -> None:
-    limit = time.time() - max_age_days * 86400
+CACHE_MAX_BYTES = 12e9          # ~100 h de áudio analisado
+
+
+def cleanup_cache(cache_dir: Path, max_age_days: float = 7,
+                  max_bytes: float = CACHE_MAX_BYTES) -> None:
+    """Apaga análises antigas, restos de análises interrompidas (.part/.tmp com mais de
+    6 h) e, se o total passar de `max_bytes`, as menos usadas primeiro."""
+    now = time.time()
+    limit = now - max_age_days * 86400
+    keep: list[tuple[float, int, Path]] = []
     try:
         for f in cache_dir.iterdir():
             try:
-                if f.stat().st_mtime < limit:
+                st = f.stat()
+                stale_tmp = f.suffix in (".part", ".tmp") and st.st_mtime < now - 6 * 3600
+                if st.st_mtime < limit or stale_tmp:
                     f.unlink()
+                elif f.is_file():
+                    keep.append((st.st_mtime, st.st_size, f))
             except OSError:
                 pass
     except OSError:
-        pass
+        return
+    total = sum(sz for _, sz, _ in keep)
+    if total > max_bytes:
+        for _mt, sz, f in sorted(keep, key=lambda k: k[0]):       # mais antigos primeiro
+            if total <= max_bytes * 0.8:
+                break
+            try:
+                f.unlink()
+                total -= sz
+            except OSError:
+                pass
 
 
 def cache_key(path: str, sr: int = ANALYSIS_SR) -> str:
@@ -611,7 +802,9 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
                 channel: Optional[int] = None) -> int:
     """Decodifica o áudio para PCM 16-bit mono em `out_path`. Retorna nº de amostras."""
     ffmpeg = require_ffmpeg()
-    tmp = out_path.with_suffix(".part")
+    # temporário próprio deste processo/thread: duas análises do mesmo arquivo (painel em
+    # segundo plano + sincronização, ou painel + app) nunca escrevem no mesmo lugar
+    tmp = out_path.with_name(f"{out_path.stem}.{os.getpid()}-{threading.get_ident()}.part")
     prefix, popen_kw = _background_popen()
     cmd = [*prefix, ffmpeg, "-nostdin", "-hide_banner", "-v", "error", *_background_args(info),
            "-i", info.path, "-vn", "-sn", "-dn", *_audio_input_args(info, channel),
@@ -619,9 +812,14 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
            "-progress", "pipe:1", "-nostats", "-y", str(tmp)]
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, **popen_kw)
+    _track_child(proc)
+    _tmp_files.add(str(tmp))
+    if BACKGROUND["on"]:
+        _lower_io_priority(proc)
     err_chunks: list[bytes] = []
     t = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
     t.start()
+    finished = False
     try:
         for raw in proc.stdout:
             if cancel is not None and cancel.is_set():
@@ -635,11 +833,19 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
                 except ValueError:
                     pass
         proc.wait()
+        finished = True
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
+        _untrack_child(proc)
+        _tmp_files.discard(str(tmp))
         t.join(timeout=5)
+        if not finished:                      # cancelado ou erro: não deixa resto no cache
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
     if cancel is not None and cancel.is_set():
         tmp.unlink(missing_ok=True)
         raise Cancelled()
@@ -650,7 +856,7 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
             BACKGROUND["readrate_ok"] = False        # ffmpeg antigo: segue sem limitar a leitura
             return extract_pcm(info, out_path, sr, cancel, progress, channel)
         raise FFmpegError(msg.splitlines()[-1] if msg else "falha ao decodificar o áudio")
-    os.replace(tmp, out_path)
+    replace_file(tmp, out_path)
     return os.path.getsize(out_path) // 2
 
 

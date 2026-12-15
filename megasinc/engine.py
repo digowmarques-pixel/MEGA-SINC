@@ -25,7 +25,7 @@ import numpy as np
 from .analysis import coarse_match, compute_features, refine_match
 from .media import Cancelled, cleanup_cache, default_cache_dir, probe
 from .prepare import prepare_clip
-from .project import Clip, Project, Status
+from .project import Clip, Project, Status, Track, infer_devices
 
 ProgressFn = Callable[[float, str], None]
 LogFn = Callable[[str], None]
@@ -46,6 +46,7 @@ class SyncOptions:
     weak_ratio: float = 1.08        # verificação fina antes de serem aceitos
     weak_per_clip: int = 4          # máximo de candidatos fracos verificados por clipe
     place_isolated: bool = True     # sem relógio: grupos isolados em blocos separados
+    split_devices: bool = True      # faixa com aparelhos misturados vira uma faixa por aparelho
     workers: int = max(2, min(8, os.cpu_count() or 4))
     cache_dir: Optional[Path] = None
 
@@ -141,7 +142,39 @@ class SyncEngine:
                  f"erros: {rep.errors} | {rep.elapsed:.1f} s")
         return rep
 
+    def _split_devices(self) -> None:
+        """Duas câmeras copiadas para a mesma pasta caem na mesma faixa. Como "clipes do
+        mesmo aparelho nunca se sobrepõem", nada delas sincronizaria. Aqui cada aparelho
+        reconhecido (pela numeração e pelo horário dos arquivos) ganha a sua faixa."""
+        if not self.opt.split_devices:
+            return
+        new_tracks: list[Track] = []
+        names = {t.name for t in self.project.tracks}
+        changed = False
+        for t in self.project.tracks:
+            devs = infer_devices(list(t.clips)) if len(t.clips) > 1 else [list(t.clips)]
+            if len(devs) < 2:
+                new_tracks.append(t)
+                continue
+            changed = True
+            made = []
+            for k, group in enumerate(devs):
+                base = f"{t.name} {chr(65 + k) if k < 26 else k + 1}"
+                name, n = base, 2
+                while name in names:
+                    name, n = f"{base} {n}", n + 1
+                names.add(name)
+                made.append(name)
+                new_tracks.append(Track(name, clips=group, audio_channel=t.audio_channel))
+            if self.project.reference == t.name:
+                self.project.reference = None
+            self.log(f"A faixa '{t.name}' mistura {len(devs)} aparelhos (pela numeração e pelo "
+                     f"horário dos arquivos): separada em {', '.join(made)}.")
+        if changed:
+            self.project.tracks = new_tracks        # troca de uma vez (a interface lê a lista)
+
     def _run_audio(self, clips: list[Clip], rep: SyncReport) -> None:
+        self._split_devices()
         self._analyze_all(clips, 0.05, 0.55)
         usable = [c for c in clips if c.uid in self.feat and self.feat[c.uid].shape[1] > 0]
         for c in clips:
@@ -158,12 +191,29 @@ class SyncEngine:
             for c in t.clips:
                 track_idx[c.uid] = ti
         n_tracks_used = len({track_idx[c.uid] for c in usable})
-        same_track = self.opt.compare_same_track or n_tracks_used == 1
-        if n_tracks_used == 1 and len(usable) > 1:
-            self.log("Só há uma faixa: comparando clipes da mesma faixa entre si.")
+        # "Dois clipes do mesmo aparelho nunca se sobrepõem": por isso clipes da mesma
+        # faixa não são comparados entre si e ligações que os sobreporiam são recusadas.
+        # Só muda se o usuário mandar comparar a mesma faixa (assume o risco de falsos
+        # encontros em música repetida).
+        same_track = self.opt.compare_same_track
+        self._conflict_rule = not same_track
 
         pairs = [(a, b) for a in range(len(usable)) for b in range(a + 1, len(usable))
                  if same_track or track_idx[usable[a].uid] != track_idx[usable[b].uid]]
+        if not pairs and len(usable) > 1:
+            if len(self.project.tracks) == 1:
+                self.log("Todos os arquivos parecem ser do mesmo aparelho (mesma pasta/faixa e "
+                         "mesma numeração): não há o que comparar. Se forem câmeras "
+                         "diferentes, ponha cada uma numa pasta, bin ou trilha própria.")
+                why = ("parece ser do mesmo aparelho dos outros clipes — separe as câmeras "
+                       "em pastas ou trilhas")
+            else:
+                self.log("Só um aparelho tem áudio utilizável: não há com o que comparar.")
+                why = "só este aparelho tem áudio utilizável"
+            for c in usable:
+                c.status = Status.UNSYNCED
+                c.message = why
+            return
         rep.edges_tested = len(pairs)
         edges = self._coarse_all(usable, pairs, 0.55, 0.80)
         self._usable = usable
@@ -253,8 +303,11 @@ class SyncEngine:
                     c.info = f.result()
                 except Exception as e:  # noqa: BLE001
                     c.status = Status.ERROR
-                    c.message = str(e)
-                    self.log(f"Erro ao ler {c.name}: {e}")
+                    if not os.path.isfile(c.path):
+                        c.message = "mídia offline (arquivo não encontrado)"
+                    else:
+                        c.message = f"não foi possível ler o arquivo: {e}"
+                    self.log(f"Erro ao ler {c.name}: {c.message}")
                 self.progress(p0 + (p1 - p0) * (k + 1) / len(todo), f"Metadados: {c.name}")
 
     def _analyze_one(self, c: Clip, report: Callable[[float], None]) -> None:
@@ -394,8 +447,8 @@ class SyncEngine:
             if ri == rj:
                 continue
             shift = rel[e.i] + e.lag - rel[e.j]      # posições do grupo de j no grupo de i
-            if usable is not None and self._groups_conflict(members[ri], members[rj], rel,
-                                                            shift, usable, tidx):
+            if usable is not None and getattr(self, "_conflict_rule", True) and \
+                    self._groups_conflict(members[ri], members[rj], rel, shift, usable, tidx):
                 rejected += 1
                 continue
             for m in members[rj]:

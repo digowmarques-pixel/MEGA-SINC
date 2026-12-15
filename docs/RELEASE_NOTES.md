@@ -1,4 +1,4 @@
-## Mega Sinc 1.7.2
+## Mega Sinc 1.8.0
 
 Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 
@@ -7,13 +7,37 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 |---|---|
 | `MegaSinc-macOS-arm64.dmg` | Mac M1, M2, M3, M4 |
 | `MegaSinc-macOS-x86_64.dmg` | Mac Intel |
-| `MegaSinc-Setup-1.7.2.exe` | Windows (instalador) |
+| `MegaSinc-Setup-1.8.0.exe` | Windows (instalador) |
 | `MegaSinc-Windows-x64-portable.zip` | Windows (sem instalar) |
-| `MegaSinc-Premiere-Panel-1.7.2.zip` | Painel do Premiere (instalação manual) |
+| `MegaSinc-Premiere-Panel-1.8.0.zip` | Painel do Premiere (instalação manual) |
 
 ### Primeira abertura
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
+
+### Revisão geral — 1.8.0
+Revisão do app inteiro, com foco em nada dar errado dentro do Premiere.
+
+**Nada some da sequência**
+- Mídia offline ou de extensão desconhecida era descartada pelo motor sem aviso e, no modo Timeline, o clipe **sumia da sequência**. Agora volta no fim, marcado com ✖ e com o motivo.
+- Sequência com títulos, gráficos, imagens, sequências aninhadas ou clipes cortados/repetidos: a cópia “(original)” é sempre guardada (mesmo com a opção desligada) e o relatório lista o que ficou só nela.
+- Se nenhum clipe sincronizar, o painel explica o motivo e **não mexe na sequência**.
+- Original offline com proxy anexado: o áudio é analisado pelo proxy.
+
+**Premiere**
+- Clipes colocados **exatamente nos quadros** da sequência (antes podiam cair entre quadros).
+- Ao cancelar ou pausar, o ffmpeg ficava rodando sozinho no Windows e segurava o arquivo de análise: a sincronização seguinte podia falhar com "arquivo em uso". Agora ele é encerrado junto.
+- A escuta em segundo plano das versões 1.7.1/1.7.2 ficou lenta demais (quase tempo real) e usava um modo do Windows que limita a memória do processo: corrigido — volta a ser rápida sem pesar no Premiere.
+- "Cortado ao vídeo": só apaga o áudio depois de conferir que o corte foi feito (antes, se o corte falhasse, podia apagar o clipe inteiro); funciona com timecode drop-frame e com sequências que não começam em 00:00:00:00.
+- O marcador "✖ Não sincronizados" não se acumula mais a cada ajuste; ajustes feitos em sequência rápida não são mais ignorados.
+- A limpeza de trilhas vazias é conferida: se o Premiere remover uma trilha com clipes, o relatório avisa.
+- App e painel conferem a versão um do outro: o painel se atualiza sozinho quando o app é mais novo (comum no Mac) e avisa quando o app é mais antigo. Instalar o painel com o Premiere aberto não corre mais o risco de deixá-lo vazio.
+- Instalador do Windows: o painel é garantido no perfil de quem usa o computador, mesmo quando a instalação é autorizada por outra conta de administrador.
+
+**Motor**
+- Duas câmeras copiadas para a **mesma pasta** (ex.: dois celulares IMG_xxxx, duas Lumix) não sincronizavam nada. Agora os aparelhos são reconhecidos pela numeração e pelo horário gravado nos arquivos e separados; uma câmera só nunca gera sincronia falsa.
+- Análise guardada à prova de interrupção: um arquivo de análise quebrado deixava o clipe com erro até limpar o cache. Limite de 12 GB para a análise salva.
+- XML para o Premiere com mídia em servidor (`\\servidor\pasta`) e unidades mapeadas.
 
 ### Correções da 1.7.2 (mídia em servidor)
 - A análise em segundo plano **pausa sozinha enquanto você dá play ou arrasta a agulha** no Premiere e volta uns segundos depois de parar, continuando do arquivo onde estava.

@@ -136,7 +136,12 @@ def group_key(path: str, mode: str) -> tuple[str, str]:
     return f"{p.parent}|{prefix.lower()}|{kind}", label
 
 
-def expand_paths(paths: Iterable[str]) -> list[str]:
+def expand_paths(paths: Iterable[str], explicit: bool = False) -> list[str]:
+    """Pastas são varridas atrás de mídia (pela extensão). Arquivos citados um a um:
+      - explicit=False (arrastar e soltar): só entram os de extensão conhecida;
+      - explicit=True (lista do painel do Premiere): entram todos, inclusive os que não
+        existem (mídia offline) ou têm extensão desconhecida. Assim eles aparecem no
+        resultado como erro, em vez de sumirem sem aviso."""
     out: list[str] = []
     for p in paths:
         p = str(p)
@@ -147,8 +152,93 @@ def expand_paths(paths: Iterable[str]) -> list[str]:
                     fp = os.path.join(root, f)
                     if is_media_file(fp):
                         out.append(fp)
+        elif explicit:
+            if p.strip() and not os.path.basename(p).startswith("._"):
+                out.append(p)
         elif os.path.isfile(p) and is_media_file(p):
             out.append(p)
+    return out
+
+
+# --------------------------------------------------------------------------
+# Aparelhos misturados na mesma faixa
+# --------------------------------------------------------------------------
+
+_SERIES = re.compile(r"^(.*?)(\d+)(\D*)$")
+RUN_GAP = 300            # salto de numeração tolerado dentro da mesma série (fotos no meio)
+FAR_GAP = 100_000        # numerações tão distantes são de aparelhos diferentes (P1018xxx x P1458xxx)
+
+
+def _clock_interval(c: "Clip") -> Optional[tuple[float, float]]:
+    """Intervalo de gravação segundo o relógio da própria câmera (só metadado)."""
+    i = c.info
+    if not i or i.created is None or i.created_src != "meta":
+        return None
+    return i.created, i.created + max(0.0, i.duration)
+
+
+def recorded_together(a: "Clip", b: "Clip", min_overlap: float = 2.0) -> bool:
+    """Os metadados dizem que os dois clipes foram gravados ao mesmo tempo? Então não
+    podem ser do mesmo aparelho."""
+    ia, ib = _clock_interval(a), _clock_interval(b)
+    if ia is None or ib is None:
+        return False
+    return min(ia[1], ib[1]) - max(ia[0], ib[0]) > min_overlap
+
+
+def infer_devices(clips: list["Clip"]) -> list[list["Clip"]]:
+    """Separa os clipes de UMA faixa em aparelhos, quando há sinais claros de que ela
+    mistura mais de um (ex.: duas câmeras copiadas para a mesma pasta):
+
+      1. séries de nomes: mesmo prefixo e numeração contígua (P1458100, P1458101...);
+      2. duas séries são aparelhos diferentes se algum clipe de uma foi gravado ao mesmo
+         tempo que um clipe da outra (horário do metadado da câmera) ou se as numerações
+         são muito distantes; caso contrário são o mesmo aparelho (cartão trocado,
+         numeração reiniciada, capítulos de GoPro...).
+
+    O horário serve só para dizer QUEM é quem; a posição na timeline continua vindo do
+    áudio. Na dúvida, não separa."""
+    by_prefix: dict[tuple[str, str], list[tuple[int, "Clip"]]] = {}
+    for c in clips:
+        stem = Path(c.path).stem
+        m = _SERIES.match(stem)
+        key = (m.group(1).lower(), m.group(3).lower()) if m else (stem.lower(), "")
+        by_prefix.setdefault(key, []).append((int(m.group(2)) if m else 0, c))
+    runs: list[dict] = []
+    for key in sorted(by_prefix):
+        items = sorted(by_prefix[key], key=lambda x: (x[0], x[1].name.lower()))
+        cur: list[tuple[int, "Clip"]] = []
+        for num, c in items:
+            if cur and num - cur[-1][0] > RUN_GAP:
+                runs.append({"key": key, "lo": cur[0][0], "hi": cur[-1][0], "clips": [x[1] for x in cur]})
+                cur = []
+            cur.append((num, c))
+        if cur:
+            runs.append({"key": key, "lo": cur[0][0], "hi": cur[-1][0], "clips": [x[1] for x in cur]})
+    if len(runs) < 2:
+        return [list(clips)]
+
+    def distinct(r1: dict, r2: dict) -> bool:
+        if r1["key"] == r2["key"]:
+            gap = max(r1["lo"], r2["lo"]) - min(r1["hi"], r2["hi"])
+            if gap >= FAR_GAP:
+                return True
+        return any(recorded_together(a, b) for a in r1["clips"] for b in r2["clips"])
+
+    devices: list[list[dict]] = []
+    for r in runs:
+        home = None
+        for d in devices:
+            if not any(distinct(r, o) for o in d):
+                home = d
+                break
+        if home is None:
+            devices.append([r])
+        else:
+            home.append(r)
+    out = [[c for r in d for c in r["clips"]] for d in devices]
+    for g in out:
+        g.sort(key=lambda c: c.name.lower())
     return out
 
 
@@ -199,10 +289,11 @@ class Project:
         self.tracks.append(t)
         return t
 
-    def add_paths(self, paths: Iterable[str], mode: str = "auto") -> list[Clip]:
+    def add_paths(self, paths: Iterable[str], mode: str = "auto",
+                  explicit: bool = False) -> list[Clip]:
         existing = {os.path.abspath(c.path) for c in self.all_clips()}
         added: list[Clip] = []
-        for p in expand_paths(paths):
+        for p in expand_paths(paths, explicit):
             ap = os.path.abspath(p)
             if ap in existing:
                 continue

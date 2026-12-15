@@ -283,11 +283,14 @@ def test_premiere_panel_node(media):
     """Painel do Premiere: script ExtendScript (Premiere simulado) e ponte com o motor real."""
     import subprocess
     root = Path(__file__).resolve().parent.parent
+    # test_ui.js usa um navegador (Playwright); onde não houver, ele mesmo se pula
     for script in ("tests/panel/test_host.js", "tests/panel/test_gaps.js",
-                   "tests/panel/test_update.js"):
-        r = subprocess.run(["node", script], cwd=root, capture_output=True, text=True)
+                   "tests/panel/test_update.js", "tests/panel/test_ui.js"):
+        r = subprocess.run(["node", script], cwd=root, capture_output=True, text=True,
+                           timeout=600)
         assert r.returncode == 0, script + "\n" + r.stdout + r.stderr
-    for script in ("tests/panel/test_engine.js", "tests/panel/test_timeline.js"):
+    for script in ("tests/panel/test_engine.js", "tests/panel/test_timeline.js",
+                   "tests/panel/test_review.js"):
         r = subprocess.run(["node", script, str(media)], cwd=root, capture_output=True,
                            text=True, timeout=600)
         assert r.returncode == 0, script + "\n" + r.stdout + r.stderr

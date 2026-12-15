@@ -51,6 +51,17 @@ def run_gui() -> int:
     app.setWindowIcon(_app_icon())
     w = MainWindow()
     w.show()
+    try:        # painel do Premiere já instalado e mais antigo que este app: atualiza
+        from ..panel_install import ensure_installed, update_if_outdated
+        if "--ensure-panel" in sys.argv:        # instalador do Windows pediu o painel
+            new = ensure_installed()
+        else:
+            new = update_if_outdated()
+        if new:
+            w.log(f"Painel do Premiere atualizado para a versão {new}. "
+                  "Feche e abra o Premiere para usar a nova versão.")
+    except Exception:  # noqa: BLE001
+        pass
     # arquivos passados na linha de comando (ou "Abrir com…")
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     projects = [a for a in args if a.lower().endswith(".megasinc")]

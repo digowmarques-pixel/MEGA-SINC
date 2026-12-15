@@ -18,7 +18,7 @@ from .engine import SyncEngine, SyncOptions
 from .export import (export_csv, export_drift_corrected, export_fcpxml,
                      export_fcpxml_multicam, export_json,
                      export_replaced_audio, export_xmeml)
-from .media import Cancelled, describe_tools, parse_fps_string
+from .media import Cancelled, bind_children_to_process, describe_tools, parse_fps_string
 from .project import GROUP_MODES, Project, Status
 from .timeline import build_timeline
 
@@ -44,6 +44,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("info", help="mostra onde está o FFmpeg")
     ip = sub.add_parser("install-panel", help="instala o painel do Premiere Pro")
     ip.add_argument("--uninstall", action="store_true", help="remove o painel")
+    ip.add_argument("--machine", action="store_true", help="saída JSON")
+    ip.add_argument("--if-outdated", action="store_true",
+                    help="só atualiza um painel já instalado e mais antigo")
     pp = sub.add_parser("prepare", help="analisa o áudio em segundo plano (cache)")
     pp.add_argument("inputs", nargs="*", help="arquivos ou pastas")
     pp.add_argument("--list", metavar="ARQ.txt", help="um caminho por linha")
@@ -106,6 +109,8 @@ def _emit(obj: dict) -> None:
 
 def run_sync(args) -> int:
     machine = bool(getattr(args, "machine", False))
+    if machine:
+        bind_children_to_process()      # se o painel encerrar este processo, o ffmpeg vai junto
     # no modo máquina o stdout é só JSON; mensagens humanas vão para o stderr
     say = (lambda *a: print(*a, file=sys.stderr)) if machine else print
     if machine:
@@ -116,6 +121,7 @@ def run_sync(args) -> int:
         log_cb = lambda m: print("\n" + m, file=sys.stderr)
     project = Project()
     inputs = list(args.inputs or [])
+    listed: list[str] = []
     named: dict[str, list[str]] = {}
     if getattr(args, "list", None):
         # uma mídia por linha; "FAIXA<tab>caminho" força a faixa (ex.: bins do Premiere)
@@ -128,12 +134,16 @@ def run_sync(args) -> int:
                     track, _, path = ln.partition("\t")
                     named.setdefault(track.strip() or "Faixa", []).append(path.strip())
                 else:
-                    inputs.append(ln.strip())
+                    listed.append(ln.strip())
     if inputs:
         project.add_paths(inputs, args.group)
+    if listed:
+        # arquivos da lista entram sempre (offline ou de extensão desconhecida viram
+        # "erro" no resultado em vez de sumirem)
+        project.add_paths(listed, args.group, explicit=True)
     for name, files in named.items():
         tr = project.track(name) or project.add_track(name)
-        for c in project.add_paths(files, "single"):
+        for c in project.add_paths(files, "single", explicit=True):
             project.move_clip(c, tr.name)
     for spec in args.track or []:
         name, files = spec[0], spec[1:]
@@ -232,7 +242,8 @@ def run_sync(args) -> int:
     if machine:
         # organização da timeline (só sincronizados) para o painel montar a sequência
         tl_sync = build_timeline(project, fps, args.name, corrected, False)
-        _emit({"type": "result", "synced": rep.synced, "total": len(project.all_clips()),
+        _emit({"type": "result", "version": __version__,
+               "synced": rep.synced, "total": len(project.all_clips()),
                "unsynced": rep.unsynced, "errors": rep.errors, "warnings": rep.warnings,
                "xml": args.xml, "fps": str(tl.fps),
                "tracks": [{"name": tr.name, "is_video": tr.is_video, "lanes": tr.lanes}
@@ -251,15 +262,19 @@ def run_sync(args) -> int:
 
 
 def _low_priority(background: bool = False) -> None:
-    """Análise em segundo plano não deve pesar no Premiere."""
+    """Análise em segundo plano não deve pesar no Premiere. (Sem o modo
+    PROCESS_MODE_BACKGROUND_BEGIN do Windows: ele limita a memória do processo a 32 MB
+    e deixa a análise até centenas de vezes mais lenta. A prioridade de disco baixa é
+    aplicada direto no ffmpeg, que é quem lê a mídia.)"""
     try:
         if sys.platform == "win32":
             import ctypes
-            k32 = ctypes.windll.kernel32
-            h = k32.GetCurrentProcess()
-            k32.SetPriorityClass(h, 0x4000)                  # BELOW_NORMAL
-            if background:
-                k32.SetPriorityClass(h, 0x00100000)          # PROCESS_MODE_BACKGROUND_BEGIN (CPU + disco)
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.GetCurrentProcess.restype = wintypes.HANDLE
+            k32.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            # IDLE (0x40) em segundo plano; BELOW_NORMAL (0x4000) nos outros casos
+            k32.SetPriorityClass(k32.GetCurrentProcess(), 0x40 if background else 0x4000)
         else:
             os.nice(15 if background else 10)
     except Exception:  # noqa: BLE001
@@ -271,17 +286,22 @@ def run_prepare(args) -> int:
     from .media import default_cache_dir
     from .prepare import prepare_clip
     from .project import Clip, expand_paths
+    bind_children_to_process()
     _low_priority(args.background)
     workers = args.workers
     if args.background:
         from .media import set_background
-        set_background(True)
+        try:        # MEGASINC_BG_BYTES: limite de leitura em bytes/s (só para testes)
+            limit = float(os.environ.get("MEGASINC_BG_BYTES") or 30e6)
+        except ValueError:
+            limit = 30e6
+        set_background(True, bytes_per_s=limit)
         workers = 1                      # um arquivo por vez para não disputar o disco
     paths = list(args.inputs or [])
     if args.list:
         with open(args.list, encoding="utf-8-sig") as f:
             paths += [ln.split("\t")[-1].strip() for ln in f if ln.strip()]
-    files = expand_paths(paths)
+    files = expand_paths(paths, explicit=bool(args.list))
     cache = default_cache_dir()
     out = _emit if args.machine else (lambda o: print(o.get("msg", o)))
     done, failed = [0], []
@@ -300,7 +320,7 @@ def run_prepare(args) -> int:
     with ThreadPoolExecutor(max(1, workers)) as ex:
         list(ex.map(one, files))
     out({"type": "result", "prepared": len(files) - len(failed), "failed": failed,
-         "msg": f"{len(files) - len(failed)} arquivo(s) prontos"})
+         "version": __version__, "msg": f"{len(files) - len(failed)} arquivo(s) prontos"})
     return 0
 
 
@@ -316,7 +336,8 @@ def run_cache(args) -> int:
                 pass
         files = [f for f in d.iterdir() if f.is_file()]
     size = sum(f.stat().st_size for f in files)
-    res = {"type": "result", "bytes": size, "files": len(files), "dir": str(d),
+    res = {"type": "result", "version": __version__, "bytes": size, "files": len(files),
+           "dir": str(d),
            "msg": f"Análise salva: {size / 1e6:.1f} MB em {d}"}
     _emit(res) if args.machine else print(res["msg"])
     return 0
@@ -335,11 +356,24 @@ def main(argv=None) -> int:
         print(describe_tools())
         return 0
     if args.cmd == "install-panel":
-        from .panel_install import install_panel, uninstall_panel
+        from .panel_install import (bundled_version, install_panel, installed_version,
+                                    uninstall_panel, update_if_outdated)
         if args.uninstall:
             print("Painel removido." if uninstall_panel() else "O painel não estava instalado.")
             return 0
+        if args.if_outdated:
+            before = installed_version()
+            new = update_if_outdated()
+            res = {"type": "result", "version": __version__, "updated": bool(new),
+                   "panel": new or before, "bundled": bundled_version()}
+            _emit(res) if args.machine else print(
+                f"Painel atualizado para {new}." if new else "Painel já está em dia.")
+            return 0
         dest = install_panel()
+        if args.machine:
+            _emit({"type": "result", "version": __version__, "updated": True,
+                   "panel": bundled_version(), "dest": str(dest)})
+            return 0
         print(f"Painel instalado em: {dest}\nReinicie o Premiere Pro e abra "
               "Janela › Extensões › Mega Sinc.")
         return 0
