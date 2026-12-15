@@ -11,7 +11,7 @@
   var path = nodeRequire("path");
   var childProcess = nodeRequire("child_process");
 
-  var VERSION = "1.8.0";                 // igual ao ExtensionBundleVersion do manifest
+  var VERSION = "1.8.1";                 // igual ao ExtensionBundleVersion do manifest
   var RELEASES_API = "https://api.github.com/repos/digowmarques-pixel/MEGA-SINC/releases/latest";
   var RELEASES_PAGE = "https://github.com/digowmarques-pixel/MEGA-SINC/releases/latest";
 
@@ -187,11 +187,13 @@
   }
 
   /* Análise em segundo plano: prepara o áudio (cache) sem sincronizar. */
-  function runPrepare(command, files, onProgress) {
+  function runPrepare(command, files, onProgress, speed) {
     var listFile = path.join(tempDir(), "preparar-" + Date.now() + ".txt");
     fs.writeFileSync(listFile, files.join("\n"), "utf8");
-    var job = runMachine(command, ["prepare", "--list", listFile, "--machine", "--background"], function (ev) {
-      if (ev.type === "progress" && onProgress) { onProgress(ev.f, ev.file); }
+    var args = ["prepare", "--list", listFile, "--machine", "--background"];
+    if (speed === "light" || speed === "fast") { args.push("--speed", speed); }   // normal é o padrão
+    var job = runMachine(command, args, function (ev) {
+      if (ev.type === "progress" && onProgress) { onProgress(ev.f, ev.file, ev); }
     });
     job.promise.then(cleanup, cleanup);
     function cleanup() { try { fs.unlinkSync(listFile); } catch (e) { /* ignora */ } }

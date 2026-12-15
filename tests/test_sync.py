@@ -351,7 +351,7 @@ def test_prepare_background_mode(media, tmp_path):
     finally:
         M.set_background(False)
     assert args[:2] == ["-threads", "1"] and "-readrate" in args
-    assert float(args[args.index("-readrate") + 1]) >= 1.0
+    assert 1.0 <= float(args[args.index("-readrate") + 1]) <= 200.0
     assert M._background_args(info) == []          # desligado: comando normal
     import sys
     root = Path(__file__).resolve().parent.parent

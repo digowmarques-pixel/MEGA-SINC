@@ -65,8 +65,11 @@ function bootstrap(cfg) {
       E.checkUpdate = () => Promise.resolve({ latest: E.VERSION, url: "x", newer: false });
       E.cacheInfo = () => Promise.resolve({ bytes: 0 });
       E.openUrl = (u) => { calls.push({ engine: "openUrl", url: u }); };
-      E.runPrepare = (cmd, files) => {
-        calls.push({ engine: "prepare", files: files.slice() });
+      E.runPrepare = function (cmd, files) {
+        calls.push({ engine: "prepare", files: files.slice(), speed: arguments[3] });
+        // o motor informa a leitura real de cada arquivo pronto
+        setTimeout(() => arguments[2] && arguments[2](1 / files.length, files[0],
+          { type: "progress", read_bytes: 59200000, read_seconds: 5.4, read_rate: 10962963, network: true }), 30);
         let reject;
         const promise = new Promise((res, rej) => {
           reject = rej;
@@ -227,11 +230,29 @@ none.clips.forEach((c) => { c.synced = false; c.status = "não sincronizado"; c.
     await t.page.waitForFunction(() => window.__calls.some((c) => c.engine === "prepare"), null, { timeout: 12000 });
     const prep = await t.calls("c.engine === 'prepare'");
     assert.deepStrictEqual(prep[0].files, [A, "D:/proxies/B001_Proxy.mp4", R], "proxy analisado; imagem fora");
+    assert.strictEqual(prep[0].speed, "normal", "velocidade padrão da escuta");
     assert.strictEqual((await t.calls("c.host === 'readTimeline'")).length, 1, "timeline lida uma vez só");
+    await t.page.waitForFunction(() => /lendo 11,0 MB\/s da rede/.test(document.getElementById("bgStatus").textContent));
+    if (process.env.MEGASINC_SHOTS) { await t.page.screenshot({ path: process.env.MEGASINC_SHOTS + "/ouvindo.png", fullPage: true }); }
     await t.page.evaluate(() => { window.__cfg.pos = 12.5; });          // usuário deu play
     await t.page.waitForFunction(() => window.__calls.some((c) => c.engine === "prepareCancel"), null, { timeout: 9000 });
     assert(/Pausado/.test(await text(t.page, "bgStatus")));
     await t.ctx.close();
+
+    const v = await open({ timeline, result, store: { bgSpeed: "fast" } });
+    await v.page.waitForFunction(() => window.__calls.some((c) => c.engine === "prepare"), null, { timeout: 12000 });
+    assert.strictEqual((await v.calls("c.engine === 'prepare'"))[0].speed, "fast", "velocidade das configurações");
+    await v.page.click("#btnSettings");
+    assert.strictEqual(await v.page.inputValue("#bgSpeed"), "fast");
+    if (process.env.MEGASINC_SHOTS) { await v.page.screenshot({ path: process.env.MEGASINC_SHOTS + "/config.png", fullPage: true }); }
+    await v.page.selectOption("#bgSpeed", "light");
+    await v.page.click("#btnSettingsDone");
+    await v.page.waitForFunction(() => window.__calls.filter((c) => c.engine === "prepare").length === 2, null, { timeout: 15000 });
+    const again = await v.calls("c.engine === 'prepare'");
+    assert.strictEqual(again[1].speed, "light", "trocar a velocidade recomeça a escuta com o novo limite");
+    assert.strictEqual((await v.calls("c.engine === 'prepareCancel'")).length, 1);
+    assert.deepStrictEqual(v.errors, []);
+    await v.ctx.close();
 
     const f = await open({ timeline, result, prepareFails: true });
     await f.page.waitForFunction(() => window.__calls.some((c) => c.engine === "prepare"), null, { timeout: 12000 });
@@ -239,7 +260,7 @@ none.clips.forEach((c) => { c.synced = false; c.status = "não sincronizado"; c.
     assert.strictEqual((await f.calls("c.engine === 'prepare'")).length, 1, "falha do motor: não fica insistindo");
     assert.deepStrictEqual(f.errors, []);
     await f.ctx.close();
-    console.log("ok: escuta em segundo plano (proxy, pausa no play, sem insistir após falha)");
+    console.log("ok: escuta em segundo plano (proxy, leitura real, velocidade, pausa no play, sem insistir após falha)");
   }
 
   await browser.close();

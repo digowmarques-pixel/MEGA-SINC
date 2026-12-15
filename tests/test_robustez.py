@@ -159,24 +159,171 @@ def test_motor_encerrado_leva_o_ffmpeg(tmp_path):
             os.kill(pid, signal.SIGKILL)
 
 
-def test_segundo_plano_limita_pelo_que_e_lido(media, tmp_path):
-    """Em MOV/MP4 o ffmpeg pula o vídeo: o limite de leitura conta só o áudio (antes
-    contava o arquivo inteiro e a análise em segundo plano ficava em tempo real)."""
-    mov = M.probe(str(sorted((media / "camA").iterdir())[0]))
-    wav = M.probe(str(sorted((media / "recorder").iterdir())[0]))
-    assert "mov" in mov.format_name and mov.audio_bitrate > 0
-    total = os.path.getsize(mov.path) / mov.duration
-    assert 0 < M.read_bytes_per_s(mov) < total
-    assert M.read_bytes_per_s(wav) == pytest.approx(os.path.getsize(wav.path) / wav.duration)
-    big = MediaInfo(path=mov.path, duration=mov.duration, has_video=True, has_audio=True,
-                    audio_channels=4, format_name="mov,mp4,m4a,3gp,3g2,mj2", audio_bitrate=4608000)
+def test_segundo_plano_mede_o_que_le(media, tmp_path, monkeypatch):
+    """O limite de leitura em segundo plano vem do que o ffmpeg leu de verdade em arquivos
+    do mesmo tipo (a estimativa antiga errava até 19x em MP4 com áudio AAC)."""
+    from collections import deque
+    monkeypatch.setattr(M, "READ_STATS", {})
+    monkeypatch.setattr(M, "READ_LOG", deque(maxlen=16))
+    monkeypatch.setattr(M, "_read_stats_file", None)
+    big = MediaInfo(path=str(tmp_path / "nao_existe.mov"), duration=60.0, has_video=True,
+                    has_audio=True, audio_channels=4, audio_streams=1, video_codec="h264",
+                    audio_codec="pcm_s24le", format_name="mov,mp4,m4a,3gp,3g2,mj2",
+                    audio_bitrate=4608000)
+    # 1º arquivo de um tipo: palpite para o pior caso (áudio + um bloco de 32 kB por quadro)
+    guess = M.read_bytes_per_s(big)
+    assert guess == pytest.approx(576000 + 32768 * 30)
     M.set_background(True, bytes_per_s=12e6)
     try:
-        args = M._background_args(big)
+        assert M.background_rate(big) == pytest.approx(12e6 / guess)
+        # depois de medir (o ffmpeg leu 986 kB por segundo de mídia), o limite usa a medida
+        stats = tmp_path / "leitura-medida.json"
+        M.load_read_stats(stats)
+        M.note_read(big, 986_000 * 60, 1799, 100.0, 105.4, 7.7)
+        assert M.read_bytes_per_s(big) == pytest.approx(986_000 * 1.1)
+        assert M.background_rate(big) == pytest.approx(12e6 / (986_000 * 1.1))
+        assert M.READ_LOG[-1]["bytes"] == 986_000 * 60 and M.READ_LOG[-1]["seeks"] == 1799
+        assert M.recent_read_rate()[0] == pytest.approx(986_000 * 60 / 5.4)          # 10,9 MB/s
+        # arquivo que custa pouco para ler: rápido, mas nunca acima de 100x
+        light = MediaInfo(path=big.path, duration=60.0, has_video=True, has_audio=True, audio_channels=2,
+                          video_codec="h264", audio_codec="aac", format_name="mov,mp4,m4a,3gp,3g2,mj2")
+        M.note_read(light, 64_000 * 60, 120, 0.0, 1.0, 12.0)
+        assert M.background_rate(light) == pytest.approx(12e6 / (64_000 * 1.1))     # 170x
+        M.note_read(light, 20_000 * 60, 60, 0.0, 1.0, 12.0)                            # mais leve ainda...
+        light2 = MediaInfo(path=big.path, duration=60.0, has_video=True, has_audio=True, audio_channels=2,
+                           video_codec="hevc", audio_codec="aac", format_name="mov,mp4,m4a,3gp,3g2,mj2")
+        M.note_read(light2, 20_000 * 60, 60, 0.0, 1.0, 12.0)
+        assert M.background_rate(light2) == 200.0                                       # ...nunca acima de 200x
+        # MTS não tem como saltar o vídeo: lê tudo, devagar
+        files = sorted((media / "camA").iterdir())
+        ts = MediaInfo(path=str(files[0]), duration=60.0, has_video=True,
+                       has_audio=True, format_name="mpegts", video_codec="h264", audio_codec="ac3")
+        size = os.path.getsize(ts.path)
+        assert M.read_bytes_per_s(ts) == pytest.approx(size / 60.0)
+        # ...e, depois de medido que o tipo é lido por inteiro, vale o tamanho de CADA arquivo
+        # (um clipe com o dobro da taxa de vídeo não pode passar do limite)
+        M.note_read(ts, size, 0, 0.0, 1.0, 12.0)
+        assert M.READ_STATS[M.read_signature(ts)]["frac"] == pytest.approx(1.0)
+        ts2 = MediaInfo(**{**ts.__dict__, "duration": 30.0})                 # mesmo tipo, dobro da taxa
+        assert M.read_bytes_per_s(ts2) == pytest.approx(size / 30.0 * 1.05)
+        # a medida fica guardada entre sessões
+        saved = json.loads(stats.read_text(encoding="utf-8"))
+        assert saved[M.read_signature(big)]["per_s"] == pytest.approx(986_000)
+        monkeypatch.setattr(M, "READ_STATS", {})
+        M.load_read_stats(stats)
+        assert M.read_bytes_per_s(big) == pytest.approx(986_000 * 1.1)
     finally:
         M.set_background(False)
-    rate = float(args[args.index("-readrate") + 1])
-    assert 15 < rate <= 100, rate            # áudio PCM 4 canais: ~19x o tempo real em rede
+
+
+def test_segundo_plano_informa_a_leitura_real(media, tmp_path):
+    """O motor diz ao painel quanto leu de cada arquivo (medido pelo ffmpeg)."""
+    f = sorted((media / "camB").iterdir())[0]
+    env = dict(os.environ, TMPDIR=str(tmp_path), TEMP=str(tmp_path), TMP=str(tmp_path))
+    # caminho relativo e com barras "ao contrário", como um painel pode mandar
+    rel = os.path.relpath(f, ROOT).replace(os.sep, "/")
+    r = subprocess.run([sys.executable, "-m", "megasinc", "prepare", "--machine", "--background", rel],
+                       cwd=ROOT, capture_output=True, text=True, timeout=300, env=env)
+    assert r.returncode == 0, r.stderr
+    events = [json.loads(ln) for ln in r.stdout.strip().splitlines()]
+    prog = [e for e in events if e["type"] == "progress"][-1]
+    assert 0 < prog["read_bytes"] <= os.path.getsize(f) * 1.05 and prog["read_seconds"] > 0
+    assert prog["read_rate"] == pytest.approx(prog["read_bytes"] / prog["read_seconds"], rel=0.1)
+    assert prog["network"] is False
+    assert events[-1]["type"] == "result" and events[-1]["prepared"] == 1
+    stats = json.loads((tmp_path / "mega_sinc_cache" / "leitura-medida.json").read_text(encoding="utf-8"))
+    assert len(stats) == 1 and list(stats.values())[0]["per_s"] > 0
+    # arquivo que não existe: o erro continua claro mesmo com o log detalhado do ffmpeg
+    r = subprocess.run([sys.executable, "-m", "megasinc", "prepare", "--machine", "--background",
+                        "--list", str(tmp_path / "l.txt")], cwd=ROOT, capture_output=True, text=True,
+                       timeout=60, env=env, input="") if (tmp_path / "l.txt").write_text(
+                           str(tmp_path / "sumiu.mov"), encoding="utf-8") else None
+    res = json.loads(r.stdout.strip().splitlines()[-1])
+    assert res["prepared"] == 0 and "não encontrado" in res["failed"][0]["error"]
+
+
+def test_velocidades_da_escuta(tmp_path, monkeypatch):
+    """Leve / Normal / Rápida: limites em disco local e em rede (gigabit ~ 110 MB/s)."""
+    monkeypatch.setattr(M, "READ_STATS", {})
+    info = MediaInfo(path=r"\\servidor\job\CAM 01\P1457001.MOV", duration=120.0, has_video=True,
+                     has_audio=True, audio_channels=4, format_name="mov,mp4,m4a,3gp,3g2,mj2",
+                     audio_bitrate=4608000, video_codec="h264", audio_codec="pcm_s24le")
+    local = MediaInfo(**{**info.__dict__, "path": str(tmp_path / "P1457001.MOV")})
+    M.note_read(info, 1_000_000 * 120, 3600, 0.0, 10.0, 10.0)  # medido: 1 MB por segundo de mídia
+    try:
+        M.set_background(True, speed="light")
+        assert M.background_rate(info) == pytest.approx(12e6 / 1.1e6)      # ~11x: 12 MB/s na rede
+        assert M.background_rate(local) == pytest.approx(30e6 / 1.1e6)
+        M.set_background(True, speed="normal")
+        assert M.background_rate(info) == pytest.approx(40e6 / 1.1e6)      # ~36x: 40 MB/s na rede
+        assert "-readrate" in M._background_args(info)
+        M.set_background(True, speed="fast")
+        assert M._background_args(info) == ["-threads", "1"]               # sem limite
+    finally:
+        M.set_background(False)
+    assert M._background_args(info) == []
+
+
+def test_leitura_somada_com_dois_arquivos(monkeypatch):
+    """Modo Rápida ouve dois arquivos ao mesmo tempo: o ritmo informado ao painel soma os
+    dois (e registrar leituras de várias threads de uma vez não quebra nada)."""
+    import threading
+    from collections import deque
+    monkeypatch.setattr(M, "READ_STATS", {})
+    monkeypatch.setattr(M, "READ_LOG", deque(maxlen=16))
+    monkeypatch.setattr(M, "_read_stats_file", None)
+    a = MediaInfo(path="/x/a.mov", duration=60.0, has_audio=True)
+    b = MediaInfo(path="/x/b.mov", duration=60.0, has_audio=True)
+    M.note_read(a, 50_000_000, 10, 10.0, 11.0)            # 50 MB em 1 s
+    M.note_read(b, 50_000_000, 10, 10.0, 11.0)            # ao mesmo tempo
+    rate, network = M.recent_read_rate()
+    assert rate == pytest.approx(100e6) and network is False
+    M.note_read(a, 30_000_000, 10, 12.0, 13.0)            # depois sozinho; o intervalo parado não conta
+    assert M.recent_read_rate()[0] == pytest.approx(130e6 / 2.0)
+    assert M.recent_read_rate(last=1)[0] == pytest.approx(30e6)
+
+    errors = []
+
+    def many(k):
+        try:
+            for i in range(200):
+                info = MediaInfo(path=f"/x/{k}_{i}.mov", duration=60.0, has_audio=True,
+                                 audio_codec=f"c{k}{i % 40}")
+                M.note_read(info, 1_000_000 + i, 1, float(i), float(i) + 0.5)
+                M.recent_read_rate()
+                M.read_bytes_per_s(info)
+        except Exception as e:      # noqa: BLE001
+            errors.append(e)
+    threads = [threading.Thread(target=many, args=(k,)) for k in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert len(M.READ_STATS) == 161            # 4 x 40 tipos + o tipo de a/b
+
+
+def test_metadados_guardados(media, tmp_path, monkeypatch):
+    """O ffprobe só roda uma vez por arquivo: depois os metadados vêm do cache."""
+    from megasinc import prepare as P
+    f = str(sorted((media / "camA").iterdir())[0])
+    a = P.probe_cached(f, tmp_path)
+    assert list(tmp_path.glob("*.info.json"))
+
+    def boom(_p):
+        raise AssertionError("não deveria abrir o arquivo de novo")
+    monkeypatch.setattr(P, "probe", boom)
+    b = P.probe_cached(f, tmp_path)
+    assert (b.duration, b.fps, b.audio_channels, b.timecode, b.format_name, b.audio_bitrate) == \
+        (a.duration, a.fps, a.audio_channels, a.timecode, a.format_name, a.audio_bitrate)
+    assert b.path == f
+    monkeypatch.undo()
+    with pytest.raises(M.FFmpegError):                      # arquivo que não existe: erro normal
+        P.probe_cached(str(tmp_path / "sumiu.mov"), tmp_path)
+    os.utime(f, (1_700_000_000, 1_700_000_000))             # arquivo mudou: lê de novo
+    assert len(list(tmp_path.glob("*.info.json"))) == 1
+    P.probe_cached(f, tmp_path)
+    assert len(list(tmp_path.glob("*.info.json"))) == 2
 
 
 # ------------------------------------------------------------------ arquivos fora do padrão

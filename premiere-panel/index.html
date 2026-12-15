@@ -116,6 +116,14 @@
       original antes de reorganizar</label>
     <label class="check"><input id="auto" type="checkbox" checked> Analisar o áudio automaticamente em
       segundo plano</label>
+    <label class="field" title="Quanto da rede/disco a escuta em segundo plano pode usar.
+Ela sempre pausa quando a timeline está tocando. Clicar em Sincronizar usa a velocidade total.">Velocidade da escuta em segundo plano
+      <select id="bgSpeed">
+        <option value="light">Leve — até 12 MB/s na rede</option>
+        <option value="normal">Normal — até 40 MB/s na rede</option>
+        <option value="fast">Rápida — sem limite</option>
+      </select>
+    </label>
     <label class="check" title="Opcional. A sincronia continua sendo pelo áudio; o horário só ajuda
 a descartar falsos encontros e ordenar blocos sem áudio em comum."><input id="clock"
       type="checkbox"> Ajudar com o horário das câmeras (opcional)</label>

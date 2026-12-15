@@ -23,8 +23,8 @@ from typing import Callable, Optional
 import numpy as np
 
 from .analysis import coarse_match, compute_features, refine_match
-from .media import Cancelled, cleanup_cache, default_cache_dir, probe
-from .prepare import prepare_clip
+from .media import Cancelled, cleanup_cache, default_cache_dir
+from .prepare import prepare_clip, probe_cached
 from .project import Clip, Project, Status, Track, infer_devices
 
 ProgressFn = Callable[[float, str], None]
@@ -295,7 +295,7 @@ class SyncEngine:
             return
         self.progress(p0, "Lendo metadados…")
         with ThreadPoolExecutor(self.opt.workers) as ex:
-            futs = {ex.submit(probe, c.path): c for c in todo}
+            futs = {ex.submit(probe_cached, c.path, self.cache_dir): c for c in todo}
             for k, f in enumerate(as_completed(futs)):
                 self.check()
                 c = futs[f]

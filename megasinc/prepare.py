@@ -3,6 +3,7 @@ sincronia e a forma de onda para exibição. Tudo fica em cache em disco, então
 preparação feita ao adicionar os arquivos deixa o "Sincronizar" quase instantâneo."""
 from __future__ import annotations
 
+import json
 import os
 import threading
 from pathlib import Path
@@ -11,8 +12,11 @@ from typing import Callable, Optional
 import numpy as np
 
 from .analysis import HOP, N_BANDS, NFFT, compute_features
-from .media import ANALYSIS_SR, cache_key, extract_pcm, open_pcm, probe, replace_file
+from .media import (ANALYSIS_SR, MediaInfo, cache_key, extract_pcm, open_pcm, probe,
+                    replace_file)
 from .project import Clip
+
+INFO_VERSION = 2          # muda quando o MediaInfo ganha campos que precisam ser relidos
 
 WAVE_RATE = 100   # pontos de forma de onda por segundo
 
@@ -70,6 +74,33 @@ def _features_fit(feat: np.ndarray, n_samples: int) -> bool:
     return feat.ndim == 2 and feat.shape[0] == N_BANDS and feat.shape[1] == expected
 
 
+def probe_cached(path: str, cache_dir: Path) -> MediaInfo:
+    """Metadados do arquivo, guardados junto da análise: na próxima vez não é preciso
+    abrir o arquivo de novo (com mídia em servidor, cada ffprobe é uma ida à rede)."""
+    try:
+        f = Path(cache_dir) / f"{cache_key(str(path))}.info.json"
+    except OSError:
+        return probe(path)                       # arquivo não existe: o erro vem daqui
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        if d.pop("_v", None) == INFO_VERSION:
+            info = MediaInfo.from_dict(d)
+            info.path = str(path)
+            return info
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    info = probe(path)
+    try:
+        d = info.to_dict()
+        d["_v"] = INFO_VERSION
+        tmp = f.with_name(f"{f.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(d), encoding="utf-8")
+        replace_file(tmp, f)
+    except (OSError, TypeError, ValueError):
+        pass
+    return info
+
+
 def cache_paths(clip: Clip, cache_dir: Path, channel: Optional[int] = None):
     key = cache_key(clip.path) + (f"_c{channel}" if channel else "")
     return (cache_dir / f"{key}.pcm", cache_dir / f"{key}.feat.npy",
@@ -82,7 +113,7 @@ def prepare_clip(clip: Clip, cache_dir: Path, cancel: Optional[threading.Event] 
     """Garante metadados, PCM, features e forma de onda do clipe.
     Retorna (pcm, features) — ou (None, None) se o arquivo não tem áudio."""
     if clip.info is None:
-        clip.info = probe(clip.path)
+        clip.info = probe_cached(clip.path, cache_dir)
     if not clip.info.has_audio:
         clip.prep = 1.0
         return None, None

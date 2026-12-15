@@ -54,6 +54,8 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--workers", type=int, default=2)
     pp.add_argument("--background", action="store_true",
                     help="modo leve: um arquivo por vez, prioridade mínima e leitura limitada")
+    pp.add_argument("--speed", choices=["light", "normal", "fast"], default="normal",
+                    help="limite de leitura no modo --background (padrão: normal)")
     cp = sub.add_parser("cache", help="tamanho ou limpeza da análise salva")
     cp.add_argument("--clear", action="store_true", help="apaga a análise salva")
     cp.add_argument("--machine", action="store_true", help="saída JSON")
@@ -283,20 +285,22 @@ def _low_priority(background: bool = False) -> None:
 
 def run_prepare(args) -> int:
     from concurrent.futures import ThreadPoolExecutor
-    from .media import default_cache_dir
+    from .media import READ_LOG, default_cache_dir, recent_read_rate
     from .prepare import prepare_clip
     from .project import Clip, expand_paths
     bind_children_to_process()
     _low_priority(args.background)
     workers = args.workers
     if args.background:
-        from .media import set_background
+        from .media import load_read_stats, set_background
         try:        # MEGASINC_BG_BYTES: limite de leitura em bytes/s (só para testes)
-            limit = float(os.environ.get("MEGASINC_BG_BYTES") or 30e6)
+            limit = float(os.environ.get("MEGASINC_BG_BYTES") or 0) or None
         except ValueError:
-            limit = 30e6
-        set_background(True, bytes_per_s=limit)
-        workers = 1                      # um arquivo por vez para não disputar o disco
+            limit = None
+        set_background(True, bytes_per_s=limit, speed=args.speed)
+        load_read_stats(default_cache_dir() / "leitura-medida.json")
+        # um arquivo por vez para não disputar o disco (dois no modo rápido)
+        workers = 2 if (args.speed == "fast" and limit is None) else 1
     paths = list(args.inputs or [])
     if args.list:
         with open(args.list, encoding="utf-8-sig") as f:
@@ -305,6 +309,7 @@ def run_prepare(args) -> int:
     cache = default_cache_dir()
     out = _emit if args.machine else (lambda o: print(o.get("msg", o)))
     done, failed = [0], []
+    reported: set[str] = set()           # arquivos cuja leitura já foi informada
     lock = threading.Lock()
 
     def one(path):
@@ -315,8 +320,17 @@ def run_prepare(args) -> int:
             failed.append({"path": path, "error": str(e)})
         with lock:
             done[0] += 1
-            out({"type": "progress", "f": round(done[0] / max(1, len(files)), 4),
-                 "msg": f"Analisando {done[0]}/{len(files)}", "file": path})
+            ev = {"type": "progress", "f": round(done[0] / max(1, len(files)), 4),
+                  "msg": f"Analisando {done[0]}/{len(files)}", "file": path}
+            read = next((r for r in reversed(list(READ_LOG)) if r["path"] == c.path), None)
+            if args.background and read and read["bytes"] > 0 and c.path not in reported:
+                # leitura real (medida pelo ffmpeg), para o painel mostrar: deste arquivo e
+                # o ritmo dos últimos arquivos somando os que rodaram ao mesmo tempo
+                reported.add(c.path)
+                rate, network = recent_read_rate()
+                ev.update(read_bytes=read["bytes"], read_seconds=round(read["end"] - read["start"], 2),
+                          read_rate=int(rate), network=bool(network))
+            out(ev)
     with ThreadPoolExecutor(max(1, workers)) as ex:
         list(ex.map(one, files))
     out({"type": "result", "prepared": len(files) - len(failed), "failed": failed,

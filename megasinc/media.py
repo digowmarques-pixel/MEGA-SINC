@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -189,16 +190,33 @@ def replace_file(tmp: Path, dst: Path, tries: int = 6) -> None:
 # Modo segundo plano (análise enquanto o usuário edita no Premiere): o ffmpeg roda com
 # prioridade mínima, um núcleo só e leitura do disco limitada, para não disputar a
 # mídia com o play do Premiere (principalmente em servidor de rede).
-BACKGROUND = {"on": False, "bytes_per_s": 30e6, "readrate_ok": True}
+BACKGROUND = {"on": False, "bytes_per_s": 80e6, "net_bytes_per_s": 40e6, "unlimited": False,
+              "readrate_ok": True}
+# Velocidade da escuta em segundo plano: (limite em disco local, limite em rede), bytes/s.
+# Numa rede gigabit (~110 MB/s) "normal" usa cerca de um terço do link e "light" um décimo;
+# "fast" não limita. Em todos os casos a escuta pausa quando a timeline começa a tocar.
+SPEEDS = {"light": (30e6, 12e6), "normal": (80e6, 40e6), "fast": (None, None)}
+# Leitura medida: {assinatura do tipo de arquivo: bytes lidos por segundo de mídia}. O
+# próprio ffmpeg informa quanto leu de cada arquivo; a medida vale para os próximos
+# arquivos do mesmo tipo (mesma câmera) e fica guardada entre sessões.
+READ_STATS: dict[str, dict] = {}     # {"per_s": bytes por segundo de mídia, "frac": parte do arquivo lida}
+READ_LOG: deque = deque(maxlen=16)   # últimas leituras: path, bytes, seeks, start, end, network, rate
+_read_stats_file: Optional[Path] = None
+_read_lock = threading.Lock()
 _IDLE_PRIORITY_CLASS = 0x00000040
 
 
-def set_background(on: bool = True, bytes_per_s: float = 30e6) -> None:
+def set_background(on: bool = True, bytes_per_s: Optional[float] = None,
+                   speed: str = "normal") -> None:
+    """Liga o modo segundo plano. `bytes_per_s` (testes) vale no lugar dos limites de
+    `speed` para disco local e rede."""
+    local, net = SPEEDS.get(speed, SPEEDS["normal"])
     BACKGROUND["on"] = on
-    BACKGROUND["bytes_per_s"] = bytes_per_s
+    BACKGROUND["unlimited"] = bytes_per_s is None and local is None
+    BACKGROUND["bytes_per_s"] = bytes_per_s or local or 0.0
+    BACKGROUND["net_bytes_per_s"] = bytes_per_s or net or 0.0
 
 
-NETWORK_BYTES_PER_S = 12e6          # mídia em servidor: deixa a rede para o play do Premiere
 _mounts_cache: list[tuple[str, str]] | None = None
 
 
@@ -245,26 +263,113 @@ def is_network_path(path: str) -> bool:
     return any(ap == mp or ap.startswith(mp.rstrip("/") + "/") for mp, _ in _network_mounts())
 
 
-_INDEXED = ("mov", "mp4", "m4a", "3gp", "3g2", "mj2")   # o ffmpeg pula o vídeo sem ler
+_SKIPS_VIDEO = ("mov", "mp4", "m4a", "3gp", "3g2", "mj2", "mxf")   # o ffmpeg salta o vídeo sem ler
+_IO_BLOCK = 32768        # cada salto faz o ffmpeg ler um bloco deste tamanho
+
+
+def read_signature(info: "MediaInfo") -> str:
+    """Arquivos da mesma câmera/formato têm a mesma estrutura e custam o mesmo para ler."""
+    fmt = (info.format_name or Path(info.path).suffix.lower().lstrip(".")).lower()
+    return "|".join([fmt, info.video_codec or "-", info.audio_codec or "-",
+                     f"{info.audio_streams}x{info.audio_channels}", f"{info.width}x{info.height}",
+                     f"{float(info.fps):.2f}" if info.fps else "-", info.make, info.model])
+
+
+def load_read_stats(path: Path) -> None:
+    """Carrega (e passa a guardar em `path`) as leituras medidas em sessões anteriores."""
+    global _read_stats_file
+    _read_stats_file = Path(path)
+    try:
+        data = json.loads(_read_stats_file.read_text(encoding="utf-8"))
+        for key, v in data.items():
+            per_s, frac = float(v["per_s"]), float(v.get("frac", 0.0))
+            if per_s > 0:
+                READ_STATS[str(key)] = {"per_s": per_s, "frac": min(max(frac, 0.0), 1.0)}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+
+
+def note_read(info: "MediaInfo", bytes_read: int, seeks: int, start: float, end: float,
+              rate: float = 0.0) -> None:
+    """Registra a leitura medida de um arquivo (base do limite dos próximos). `start` e
+    `end` são instantes de time.monotonic()."""
+    READ_LOG.append({"path": info.path, "bytes": int(bytes_read), "seeks": int(seeks),
+                     "start": float(start), "end": float(end),
+                     "network": is_network_path(info.path), "rate": float(rate)})
+    if bytes_read <= 0 or info.duration < 2.0:
+        return
+    per_s = bytes_read / info.duration
+    try:
+        frac = min(1.0, bytes_read / os.path.getsize(info.path))
+    except (OSError, ZeroDivisionError):
+        frac = 0.0
+    key = read_signature(info)
+    with _read_lock:
+        old = READ_STATS.get(key)
+        if old:                                  # sobe rápido, desce devagar
+            per_s = max(per_s, 0.7 * old["per_s"] + 0.3 * per_s)
+            frac = max(frac, 0.7 * old["frac"] + 0.3 * frac)
+        READ_STATS[key] = {"per_s": per_s, "frac": frac}
+        if _read_stats_file is not None:
+            try:
+                tmp = _read_stats_file.with_name(
+                    f"{_read_stats_file.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+                tmp.write_text(json.dumps(READ_STATS), encoding="utf-8")
+                replace_file(tmp, _read_stats_file)
+            except OSError:
+                pass
+
+
+def recent_read_rate(last: int = 6) -> tuple[float, bool]:
+    """(bytes por segundo, veio da rede?) das últimas leituras em segundo plano. Leituras
+    que rodaram ao mesmo tempo são somadas: é o que saiu do disco/servidor de verdade."""
+    reads = [r for r in list(READ_LOG)[-last:] if r["bytes"] > 0 and r["end"] > r["start"]]
+    busy, upto = 0.0, None
+    for r in sorted(reads, key=lambda r: r["start"]):
+        since = r["start"] if upto is None else max(r["start"], upto)
+        busy += max(0.0, r["end"] - since)
+        upto = r["end"] if upto is None else max(upto, r["end"])
+    if busy <= 0:
+        return 0.0, False
+    return sum(r["bytes"] for r in reads) / busy, any(r["network"] for r in reads)
 
 
 def read_bytes_per_s(info: "MediaInfo") -> float:
-    """Bytes de arquivo lidos por segundo de mídia ao extrair só o áudio. Em MOV/MP4 o
-    ffmpeg usa o índice e pula os dados de vídeo: lê só o áudio. Nos outros formatos
-    (MTS, MXF, AVI, MKV...) precisa ler o arquivo inteiro."""
+    """Bytes de arquivo lidos por segundo de mídia ao extrair só o áudio.
+
+    Se já foi medido para este tipo de arquivo, usa a medida. Senão, parte de um palpite
+    para o pior caso: em MOV/MP4/MXF o ffmpeg salta o vídeo e lê só o áudio, mas cada
+    salto custa um bloco de 32 kB — e há câmeras que gravam um pedaço de áudio por
+    quadro. Nos outros formatos (MTS, AVI, MKV...) o arquivo é lido inteiro."""
     try:
         size = os.path.getsize(info.path)
     except OSError:
         size = 0
     total = size / info.duration if (size > 0 and info.duration > 0) else 0.0
+    measured = READ_STATS.get(read_signature(info))
+    if measured:
+        if total > 0 and measured["frac"] >= 0.85:       # tipo lido por inteiro: vale o tamanho deste arquivo
+            return total * 1.05
+        est = measured["per_s"] * 1.1
+        return min(est, total * 1.05) if total > 0 else est
     fmt = (info.format_name or "").lower()
-    if info.has_video and any(k in fmt.split(",") for k in _INDEXED):
+    if info.has_video and any(k in fmt.split(",") for k in _SKIPS_VIDEO):
         audio = info.audio_bitrate / 8.0
         if audio <= 0:                                   # sem bitrate: supõe PCM 24 bits
             audio = 48000 * 3 * max(1, info.audio_channels) * max(1, info.audio_streams)
-        audio = audio * 1.1 + 16e3
-        return min(total, audio) if total > 0 else audio
+        fps = float(info.fps) if info.fps else 30.0
+        guess = audio + _IO_BLOCK * min(fps, 60.0)
+        return min(total, guess) if total > 0 else guess
     return total
+
+
+def background_rate(info: "MediaInfo") -> float:
+    """Velocidade de leitura (x tempo real) que respeita o limite de bytes por segundo."""
+    per_s = read_bytes_per_s(info)
+    if per_s <= 0:
+        return 1.0
+    limit = BACKGROUND["net_bytes_per_s"] if is_network_path(info.path) else BACKGROUND["bytes_per_s"]
+    return min(max(1.0, limit / per_s), 200.0)
 
 
 def _background_args(info: "MediaInfo") -> list[str]:
@@ -272,14 +377,8 @@ def _background_args(info: "MediaInfo") -> list[str]:
     if not BACKGROUND["on"]:
         return []
     args = ["-threads", "1"]
-    if BACKGROUND["readrate_ok"]:
-        per_s = read_bytes_per_s(info)
-        if per_s > 0:
-            limit = BACKGROUND["bytes_per_s"]
-            if is_network_path(info.path):
-                limit = min(limit, NETWORK_BYTES_PER_S)
-            rate = min(max(1.0, limit / per_s), 100.0)
-            args += ["-readrate", f"{rate:.2f}"]
+    if BACKGROUND["readrate_ok"] and not BACKGROUND["unlimited"]:
+        args += ["-readrate", f"{background_rate(info):.2f}"]
     return args
 
 
@@ -796,6 +895,10 @@ def _audio_input_args(info: MediaInfo, channel: Optional[int] = None) -> list[st
     return ["-map", "0:a:0", "-ac", "1"]
 
 
+_AVIO_STATS = re.compile(r"Statistics: (\d+) bytes read, (\d+) seeks")
+_ERR_LINE = re.compile(r"rror|nvalid|No such|denied|not found|Unable|Could not|failed", re.I)
+
+
 def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
                 cancel: Optional[threading.Event] = None,
                 progress: Optional[Callable[[float], None]] = None,
@@ -806,8 +909,11 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
     # segundo plano + sincronização, ou painel + app) nunca escrevem no mesmo lugar
     tmp = out_path.with_name(f"{out_path.stem}.{os.getpid()}-{threading.get_ident()}.part")
     prefix, popen_kw = _background_popen()
-    cmd = [*prefix, ffmpeg, "-nostdin", "-hide_banner", "-v", "error", *_background_args(info),
-           "-i", info.path, "-vn", "-sn", "-dn", *_audio_input_args(info, channel),
+    bg_args = _background_args(info)
+    # No segundo plano o ffmpeg roda em modo "verbose": no fim ele informa quantos bytes
+    # leu do arquivo, e é com essa medida que o limite de leitura é ajustado.
+    cmd = [*prefix, ffmpeg, "-nostdin", "-hide_banner", "-v", "verbose" if bg_args else "error",
+           *bg_args, "-i", info.path, "-vn", "-sn", "-dn", *_audio_input_args(info, channel),
            "-ar", str(sr), "-c:a", "pcm_s16le", "-f", "s16le",
            "-progress", "pipe:1", "-nostats", "-y", str(tmp)]
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -816,9 +922,21 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
     _tmp_files.add(str(tmp))
     if BACKGROUND["on"]:
         _lower_io_priority(proc)
-    err_chunks: list[bytes] = []
-    t = threading.Thread(target=lambda: err_chunks.append(proc.stderr.read()), daemon=True)
+    err_tail: deque = deque(maxlen=40)        # só o fim do log (o modo verbose fala muito)
+    io_stats = [0, 0]                         # bytes lidos, saltos
+
+    def read_err() -> None:
+        for raw in proc.stderr:
+            line = raw.decode("utf-8", "replace").rstrip()
+            m = _AVIO_STATS.search(line)
+            if m:
+                if int(m.group(1)) > io_stats[0]:
+                    io_stats[0], io_stats[1] = int(m.group(1)), int(m.group(2))
+            elif line:
+                err_tail.append(line)
+    t = threading.Thread(target=read_err, daemon=True)
     t.start()
+    t_start = time.monotonic()
     finished = False
     try:
         for raw in proc.stdout:
@@ -851,11 +969,15 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
         raise Cancelled()
     if proc.returncode != 0:
         tmp.unlink(missing_ok=True)
-        msg = b"".join(err_chunks).decode("utf-8", "replace").strip()
-        if BACKGROUND["on"] and BACKGROUND["readrate_ok"] and "readrate" in msg:
+        lines = list(err_tail)
+        if BACKGROUND["on"] and BACKGROUND["readrate_ok"] and any("readrate" in ln for ln in lines):
             BACKGROUND["readrate_ok"] = False        # ffmpeg antigo: segue sem limitar a leitura
             return extract_pcm(info, out_path, sr, cancel, progress, channel)
-        raise FFmpegError(msg.splitlines()[-1] if msg else "falha ao decodificar o áudio")
+        errs = [ln for ln in lines if _ERR_LINE.search(ln)]
+        raise FFmpegError((errs or lines or ["falha ao decodificar o áudio"])[-1])
+    if bg_args:
+        rate = float(bg_args[bg_args.index("-readrate") + 1]) if "-readrate" in bg_args else 0.0
+        note_read(info, io_stats[0], io_stats[1], t_start, time.monotonic(), rate)
     replace_file(tmp, out_path)
     return os.path.getsize(out_path) // 2
 

@@ -76,8 +76,13 @@ Sincronize sem sair do Premiere (2022 ou mais novo, Mac e Windows):
 **Análise em segundo plano** — com o painel aberto, o Mega Sinc "ouve" os clipes da sequência
 (ou da seleção) assim que eles aparecem e guarda a análise; quando você clica, a sincronia leva
 segundos. O logo anima enquanto ele ouve. A escuta é leve de propósito: um arquivo por vez,
-prioridade mínima, leitura limitada (mais ainda com mídia em servidor) e pausa enquanto a
-timeline está tocando.
+prioridade mínima, leitura limitada e pausa enquanto a timeline está tocando. O limite é
+ajustável em ⚙ (*Velocidade da escuta em segundo plano*): **Leve** (até 12 MB/s na rede, para
+Wi-Fi ou rede de 100 Mbit), **Normal** (até 40 MB/s, cerca de um terço de um link gigabit) ou
+**Rápida** (sem limite, dois arquivos por vez). O limite é calculado pelo que o Mega Sinc mede
+de verdade em cada tipo de arquivo, e o painel mostra a leitura real ("lendo 35,2 MB/s da
+rede"). Em MOV, MP4 e MXF só o áudio é lido (o vídeo é pulado); em MTS/AVCHD o arquivo
+precisa ser lido inteiro. Clicar em Sincronizar sempre usa a velocidade total.
 
 **Nada some sem aviso** — o painel só recoloca arquivos de áudio/vídeo. Se a sequência tiver
 títulos, gráficos, imagens, sequências aninhadas ou clipes cortados/repetidos, a cópia

@@ -185,10 +185,16 @@
         .filter(function (p) { return !isPrepared(p); });
       if (!todo.length) { setBg(readyText(items.length), "ready"); return; }
       setBg("Ouvindo " + todo.length + " clipe(s) em segundo plano…", "busy");
-      var job = state.bgJob = Engine.runPrepare(state.engine, todo, function (f, file) {
+      var reading = "";
+      var job = state.bgJob = Engine.runPrepare(state.engine, todo, function (f, file, ev) {
         if (file) { markPrepared(file); }                   // cada arquivo pronto fica guardado
-        setBg("Ouvindo em segundo plano… " + Math.round(f * 100) + "%", "busy");
-      });
+        // leitura real dos últimos arquivos, medida pelo motor (bytes por segundo)
+        if (ev && ev.read_rate > 0) {
+          reading = " · lendo " + (ev.read_rate / 1e6).toFixed(1).replace(".", ",") +
+            " MB/s" + (ev.network ? " da rede" : "");
+        }
+        setBg("Ouvindo em segundo plano… " + Math.round(f * 100) + "%" + reading, "busy");
+      }, store.get("bgSpeed", "normal"));
       job.promise.then(function () {
         todo.forEach(markPrepared);
         setBg(readyText(items.length), "ready");
@@ -577,6 +583,7 @@
     $("method").value = store.get("method", "audio");
     $("backup").checked = store.get("backup", "1") === "1";
     $("auto").checked = store.get("auto", "1") === "1";
+    $("bgSpeed").value = store.get("bgSpeed", "normal");
     $("clock").checked = store.get("clock", "0") === "1";
     $("unsynced").checked = store.get("unsynced", "1") === "1";
     $("cacheSize").textContent = "…";
@@ -591,6 +598,12 @@
     store.set("method", $("method").value);
     store.set("backup", $("backup").checked ? "1" : "0");
     store.set("auto", $("auto").checked ? "1" : "0");
+    if ($("bgSpeed").value !== store.get("bgSpeed", "normal")) {
+      store.set("bgSpeed", $("bgSpeed").value);
+      // velocidade nova: a escuta em andamento recomeça com ela
+      if (state.bgJob) { state.bgJob.cancel(); state.bgJob = null; }
+      resetBackground();
+    }
     store.set("clock", $("clock").checked ? "1" : "0");
     store.set("unsynced", $("unsynced").checked ? "1" : "0");
     show("viewMain");
@@ -715,7 +728,11 @@
     $("btnOpenApp").addEventListener("click", function () {
       if (state.engine && state.lastFiles.length) { Engine.openInApp(state.engine, state.lastFiles); }
     });
-    setInterval(backgroundTick, 4000);
-    setTimeout(backgroundTick, 800);
+    // confere a cada 4 s; enquanto está ouvindo, a cada 1,5 s (para pausar logo no play)
+    var lastTick = 0;
+    setInterval(function () {
+      if (state.bgJob || Date.now() - lastTick >= 3900) { lastTick = Date.now(); backgroundTick(); }
+    }, 1500);
+    setTimeout(function () { lastTick = Date.now(); backgroundTick(); }, 800);
   });
 })();

@@ -2,7 +2,7 @@
 
 Confere o que não dá para testar em Linux:
   1. sincronização de ponta a ponta com o executável e o ffmpeg embutidos;
-  2. análise em segundo plano (prioridade baixa, leitura limitada);
+  2. análise em segundo plano (prioridade baixa, leitura limitada e medida, modo rápido);
   3. o motor encerrado no meio da análise — como o painel do Premiere faz ao cancelar ou
      pausar — leva o ffmpeg junto, e a sincronização seguinte do mesmo arquivo funciona
      (sem "arquivo em uso");
@@ -61,10 +61,20 @@ def bursts(seconds: float, seed: int, sr: int = 48000) -> np.ndarray:
     return x
 
 
-def run(args: list[str], timeout: float = 600) -> tuple[int, str, str]:
-    r = subprocess.run(CMD + args, capture_output=True, text=True, timeout=timeout, env=ENV,
+def run(args: list[str], timeout: float = 600, env: dict | None = None) -> tuple[int, str, str]:
+    r = subprocess.run(CMD + args, capture_output=True, text=True, timeout=timeout, env=env or ENV,
                        encoding="utf-8", errors="replace")
     return r.returncode, r.stdout, r.stderr
+
+
+def events_of(stdout: str) -> list[dict]:
+    out = []
+    for ln in stdout.strip().splitlines():
+        try:
+            out.append(json.loads(ln))
+        except ValueError:
+            pass
+    return out
 
 
 def result_of(stdout: str) -> dict:
@@ -139,11 +149,37 @@ def main() -> int:
     assert abs(off - 10.0) < 0.02, f"posição errada: {off}"
     say(f"ok: sincronização de ponta a ponta (câmera a {off:.3f} s do gravador)")
 
-    # 2) análise em segundo plano
-    code, out, err = run(["prepare", "--machine", "--background", str(ROOT / "job" / "camera" / "CAMA_0001.wav")])
+    # 2) análise em segundo plano: arquivo novo (o ffmpeg precisa ler de verdade), e o motor
+    #    informa quanto leu — é a medida que ajusta o limite de leitura e aparece no painel
+    fresh = ROOT / "escuta" / "ESCUTA_0001.wav"
+    write_wav(fresh, bursts(40, 5))
+    code, out, err = run(["prepare", "--machine", "--background", str(fresh)])
     res = result_of(out)
     assert code == 0 and res["prepared"] == 1 and not res["failed"], (out[-500:], err[-500:])
-    say("ok: análise em segundo plano")
+    read = [e for e in events_of(out) if e.get("type") == "progress" and e.get("read_bytes")]
+    size = fresh.stat().st_size
+    assert read, "o motor não informou a leitura (o ffmpeg embutido não deu a estatística?):\n" + out[-800:]
+    assert 0.5 * size <= read[-1]["read_bytes"] <= 1.2 * size, (read[-1], size)
+    assert read[-1]["read_rate"] > 0 and read[-1]["network"] is False, read[-1]
+    # limite de 1 MB/s (MEGASINC_BG_BYTES): a leitura medida não pode passar muito disso
+    assert read[-1]["read_rate"] < 1.6e6, read[-1]
+    stats = ROOT / "mega_sinc_cache" / "leitura-medida.json"
+    assert stats.is_file() and json.loads(stats.read_text(encoding="utf-8")), "medida de leitura não foi guardada"
+    say(f"ok: análise em segundo plano (leu {read[-1]['read_bytes'] / 1e6:.1f} MB a "
+        f"{read[-1]['read_rate'] / 1e6:.2f} MB/s, limite de teste 1 MB/s)")
+
+    # 2b) velocidade "rápida": sem limite e dois arquivos ao mesmo tempo
+    fast_env = {k: v for k, v in ENV.items() if k != "MEGASINC_BG_BYTES"}
+    two = [ROOT / "escuta" / f"RAPIDA_000{i}.wav" for i in (1, 2)]
+    for i, f in enumerate(two):
+        write_wav(f, bursts(40, 6 + i))
+    code, out, err = run(["prepare", "--machine", "--background", "--speed", "fast", *map(str, two)],
+                         env=fast_env)
+    res = result_of(out)
+    assert code == 0 and res["prepared"] == 2 and not res["failed"], (out[-500:], err[-500:])
+    read = [e for e in events_of(out) if e.get("type") == "progress" and e.get("read_bytes")]
+    assert len(read) == 2 and all(e["read_rate"] > 0 for e in read), out[-800:]
+    say(f"ok: escuta rápida, dois arquivos ({read[-1]['read_rate'] / 1e6:.0f} MB/s sem limite)")
 
     # 3) encerrar no meio: o ffmpeg vai junto e o cache continua utilizável
     long_wav = ROOT / "longo" / (MARK + ".wav")
