@@ -305,7 +305,8 @@
         (res.clips || []).forEach(function (c) { realDur[Engine.keyOf(c.path)] = c.duration || 0; });
         state.resultItems.forEach(function (it) {
           var d = realDur[Engine.keyOf(it.path)];
-          if (d > 0 && it.dur > 0 && Math.abs(it.dur - d) > Math.max(0.5, d * 0.02)) { changed++; }
+          // folga de 1 s / 5%: diferenças pequenas entre o Premiere e o ffprobe não contam
+          if (d > 0 && it.dur > 0 && Math.abs(it.dur - d) > Math.max(1, d * 0.05)) { changed++; }
         });
         state.runInfo.pieces = (state.runSeq.pieces || 0) + changed;
         // Itens que o painel não consegue recolocar (títulos, gráficos, clipes cortados):

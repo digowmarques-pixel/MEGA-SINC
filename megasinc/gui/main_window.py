@@ -1255,7 +1255,8 @@ class MainWindow(QMainWindow):
             "Painel do Premiere Pro instalado.\n\n"
             "1. Feche e abra o Premiere Pro.\n"
             "2. Menu Janela › Extensões › Mega Sinc.\n"
-            "3. Selecione os clipes ou bins no painel Projeto e clique em Sincronizar.\n\n"
+            "3. Jogue os clipes numa sequência, deixe-a aberta e clique em SINCRONIZAR\n"
+            "   (ou use a aba Projeto para sincronizar clipes/bins selecionados).\n\n"
             "O painel usa este app para sincronizar — mantenha o Mega Sinc instalado."))
 
     def on_about(self) -> None:
