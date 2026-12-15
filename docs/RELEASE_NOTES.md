@@ -15,15 +15,16 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
 
-### Leitura na rede mais rápida — 1.8.1
-A escuta em segundo plano estava lenta mesmo em rede gigabit: o limite de leitura era baixo (12 MB/s, cerca de um décimo de um link gigabit) e calculado por uma estimativa que errava.
-- **Mais rápida:** em rede, a escuta passa a usar até **40 MB/s** (cerca de um terço de um link gigabit). Medido em arquivo de teste: cada minuto de gravação passou de ~5,4 s para ~1,7 s de escuta (para 35 clipes de 2 minutos, de ~6 min para ~2 min).
-- **Você escolhe a velocidade** em ⚙ Configurações → *Velocidade da escuta em segundo plano*: **Leve** (até 12 MB/s na rede — para Wi-Fi ou rede de 100 Mbit), **Normal** (até 40 MB/s) ou **Rápida** (sem limite, dois arquivos por vez).
-- **Limite medido, não estimado:** o Mega Sinc mede quanto leu de verdade de cada tipo de arquivo e ajusta o limite sozinho. A estimativa antiga lia muito acima do limite em MP4 com áudio AAC e ficava lenta sem necessidade em MXF.
-- **O painel mostra a leitura real** enquanto ouve e enquanto sincroniza, por exemplo: "lendo 35,2 MB/s da rede". Assim dá para ver quanto o servidor entrega de verdade.
+### Leitura na rede — 1.8.1
+**Por que a escuta em segundo plano estava lenta, mesmo em rede gigabit:** para não pesar no Premiere, o Mega Sinc limita a velocidade de leitura enquanto ouve. Esse limite usava uma opção do próprio ffmpeg que, na versão do ffmpeg que vai dentro do instalador, não funciona direito: pedindo 10 a 40 vezes o tempo real, ele lia só ~2 vezes. Medido no Windows e nos dois Macs: a escuta lia cerca de **2 MB/s**, qualquer que fosse a rede — uma hora de gravação levava ~30 minutos para ser ouvida. Isso vinha desde a 1.7.1 (a correção da 1.8.0 não chegou a valer no app instalado). Clicar em **Sincronizar** nunca teve esse limite.
+
+- **Limite novo, que funciona em qualquer versão do ffmpeg.** Medido com o ffmpeg do instalador, em arquivo de câmera com 4 canais (o caso mais pesado): um minuto de gravação é ouvido em ~1,7 s no modo Normal (antes, ~29 s). Uma hora de gravação: ~2 minutos.
+- **Você escolhe a velocidade** em ⚙ Configurações → *Velocidade da escuta em segundo plano*: **Leve** (até 12 MB/s na rede — para Wi-Fi, rede de 100 Mbit ou servidor muito usado), **Normal** (até 40 MB/s, cerca de um terço de um link gigabit) ou **Rápida** (sem limite, dois arquivos por vez).
+- **Respeita o servidor:** se o servidor ou o disco não acompanha a velocidade pedida (por exemplo, um NAS de discos rígidos ocupado), o Mega Sinc percebe e passa a usar só metade do que ele está entregando (um terço no modo Leve), para o play do Premiere continuar com prioridade. O painel avisa: "ritmo reduzido: o servidor está no limite". Depois de alguns minutos ele mede de novo.
+- **O painel mostra a leitura real**, enquanto ouve e enquanto sincroniza, por exemplo: "lendo 35,2 MB/s da rede". Assim dá para ver quanto o servidor entrega de verdade.
+- **Limite medido, não estimado:** o Mega Sinc mede quanto lê de cada tipo de arquivo (em MOV, MP4 e MXF só o áudio é lido, cerca de 15% do arquivo; MTS/AVCHD precisa ser lido inteiro) e ajusta o limite sozinho.
 - **Pausa mais rápida ao dar play:** enquanto ouve, o painel confere o Premiere a cada 1,5 s (antes, 4 s).
 - Os dados de cada arquivo ficam guardados: os clipes já analisados não são abertos de novo no servidor.
-- Clicar em **Sincronizar** continua usando a velocidade total (até 8 arquivos ao mesmo tempo), sem limite.
 
 ### Revisão geral — 1.8.0
 Revisão do app inteiro, com foco em nada dar errado dentro do Premiere.

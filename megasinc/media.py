@@ -191,11 +191,21 @@ def replace_file(tmp: Path, dst: Path, tries: int = 6) -> None:
 # prioridade mínima, um núcleo só e leitura do disco limitada, para não disputar a
 # mídia com o play do Premiere (principalmente em servidor de rede).
 BACKGROUND = {"on": False, "bytes_per_s": 80e6, "net_bytes_per_s": 40e6, "unlimited": False,
-              "readrate_ok": True}
+              "limiter_ok": True, "share": 0.5}
 # Velocidade da escuta em segundo plano: (limite em disco local, limite em rede), bytes/s.
 # Numa rede gigabit (~110 MB/s) "normal" usa cerca de um terço do link e "light" um décimo;
 # "fast" não limita. Em todos os casos a escuta pausa quando a timeline começa a tocar.
 SPEEDS = {"light": (30e6, 12e6), "normal": (80e6, 40e6), "fast": (None, None)}
+MAX_RATE = 100.0                 # nunca mais que 100x o tempo real no modo com limite
+# Ritmo: o limite em MB/s não protege um servidor ou disco lento (um NAS de discos rígidos
+# satura com as centenas de saltos por segundo de um arquivo de câmera bem antes de chegar
+# a 40 MB/s). Por isso, quando o ffmpeg anda bem abaixo da velocidade pedida, a origem está
+# no limite dela: as próximas leituras usam só uma parte do que ela mostrou entregar
+# (PACE_SHARE). Vale por PACE_TTL segundos; depois mede de novo.
+PACE: dict[str, dict] = {}       # {raiz: {"ceil": bytes/s entregues no aperto, "t": time.time()}}
+PACE_TTL = 300.0
+PACE_SHARE = {"light": 0.3, "normal": 0.5}
+PACE_BOUND = 0.75                # abaixo de 75% da velocidade pedida = origem no limite
 # Leitura medida: {assinatura do tipo de arquivo: bytes lidos por segundo de mídia}. O
 # próprio ffmpeg informa quanto leu de cada arquivo; a medida vale para os próximos
 # arquivos do mesmo tipo (mesma câmera) e fica guardada entre sessões.
@@ -226,6 +236,7 @@ def set_background(on: bool = True, bytes_per_s: Optional[float] = None,
     `speed` para disco local e rede."""
     local, net = SPEEDS.get(speed, SPEEDS["normal"])
     BACKGROUND["on"] = on
+    BACKGROUND["share"] = PACE_SHARE.get(speed, PACE_SHARE["normal"])
     BACKGROUND["unlimited"] = bytes_per_s is None and local is None
     BACKGROUND["bytes_per_s"] = bytes_per_s or local or 0.0
     BACKGROUND["net_bytes_per_s"] = bytes_per_s or net or 0.0
@@ -295,22 +306,90 @@ def load_read_stats(path: Path) -> None:
     _read_stats_file = Path(path)
     try:
         data = json.loads(_read_stats_file.read_text(encoding="utf-8"))
-        for key, v in data.items():
+        types, paces = data.get("types") or {}, data.get("pace") or {}
+    except (OSError, ValueError, TypeError, AttributeError):
+        return
+    for key, v in types.items():
+        try:
             per_s, frac = float(v["per_s"]), float(v.get("frac", 0.0))
             if per_s > 0:
                 READ_STATS[str(key)] = {"per_s": per_s, "frac": min(max(frac, 0.0), 1.0)}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+    for root, v in paces.items():
+        try:
+            ceil, t = float(v["ceil"]), float(v["t"])
+            if ceil > 0 and 0 <= time.time() - t <= PACE_TTL:
+                PACE[str(root)] = {"ceil": ceil, "t": t}
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+
+
+def _save_read_stats() -> None:
+    """Guarda as medidas (chamar com _read_lock)."""
+    if _read_stats_file is None:
+        return
+    try:
+        tmp = _read_stats_file.with_name(
+            f"{_read_stats_file.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps({"types": READ_STATS, "pace": PACE}), encoding="utf-8")
+        replace_file(tmp, _read_stats_file)
+    except OSError:
         pass
 
 
+def storage_root(path: str) -> str:
+    """Unidade, compartilhamento de rede ou volume onde o arquivo está."""
+    p = str(path).replace("\\", "/")
+    if p.startswith("//"):
+        return "//" + "/".join([x for x in p.split("/") if x][:2]).lower()
+    if len(p) > 1 and p[1] == ":":
+        return p[:2].upper()
+    ap = os.path.abspath(path)
+    best = ""
+    for mp, _ in _network_mounts():
+        if (ap == mp or ap.startswith(mp.rstrip("/") + "/")) and len(mp) > len(best):
+            best = mp
+    if not best and ap.startswith("/Volumes/"):
+        best = "/".join(ap.split("/")[:3])
+    return best or "local"
+
+
+def background_limit(info: "MediaInfo") -> tuple[float, bool]:
+    """(limite de leitura deste arquivo em bytes/s, ritmo reduzido?)."""
+    limit = BACKGROUND["net_bytes_per_s"] if is_network_path(info.path) else BACKGROUND["bytes_per_s"]
+    pace = PACE.get(storage_root(info.path))
+    if pace and 0 <= time.time() - pace["t"] <= PACE_TTL:
+        paced = pace["ceil"] * BACKGROUND["share"]
+        if paced < limit:
+            return paced, True
+    return limit, False
+
+
+def note_pace(info: "MediaInfo", requested: float, achieved: float, per_s: float,
+              min_seconds: float = 0.4) -> bool:
+    """Depois de (ou durante) uma extração com limite: `requested` e `achieved` são
+    velocidades em x tempo real, `per_s` os bytes lidos por segundo de mídia. Se o ffmpeg
+    andou bem abaixo do pedido, a origem (servidor, disco, ou o computador ocupado) estava
+    no limite: guarda quanto ela entregou. Devolve True quando o ritmo foi reduzido."""
+    if requested <= 1.5 or achieved <= 0 or per_s <= 0 or info.duration <= 0:
+        return False
+    if info.duration / achieved < min_seconds or achieved >= PACE_BOUND * requested:
+        return False
+    with _read_lock:
+        PACE[storage_root(info.path)] = {"ceil": achieved * per_s, "t": time.time()}
+        _save_read_stats()
+    return True
+
+
 def note_read(info: "MediaInfo", bytes_read: int, seeks: int, start: float, end: float,
-              rate: float = 0.0, parallel: float = 1.0) -> None:
+              rate: float = 0.0, parallel: float = 1.0, paced: bool = False) -> None:
     """Registra a leitura medida de um arquivo (base do limite dos próximos). `start` e
     `end` são instantes de time.monotonic(); `parallel`, quantas extrações rodaram ao
-    mesmo tempo, em média, enquanto esta rodava."""
+    mesmo tempo, em média, enquanto esta rodava; `paced`, se o ritmo estava reduzido."""
     READ_LOG.append({"path": info.path, "bytes": int(bytes_read), "seeks": int(seeks),
                      "start": float(start), "end": float(end), "parallel": max(1.0, float(parallel)),
-                     "network": is_network_path(info.path), "rate": float(rate)})
+                     "network": is_network_path(info.path), "rate": float(rate), "paced": bool(paced)})
     if bytes_read <= 0 or info.duration < 2.0:
         return
     per_s = bytes_read / info.duration
@@ -325,14 +404,7 @@ def note_read(info: "MediaInfo", bytes_read: int, seeks: int, start: float, end:
             per_s = max(per_s, 0.7 * old["per_s"] + 0.3 * per_s)
             frac = max(frac, 0.7 * old["frac"] + 0.3 * frac)
         READ_STATS[key] = {"per_s": per_s, "frac": frac}
-        if _read_stats_file is not None:
-            try:
-                tmp = _read_stats_file.with_name(
-                    f"{_read_stats_file.name}.{os.getpid()}-{threading.get_ident()}.tmp")
-                tmp.write_text(json.dumps(READ_STATS), encoding="utf-8")
-                replace_file(tmp, _read_stats_file)
-            except OSError:
-                pass
+        _save_read_stats()
 
 
 def recent_read_rate(last: int = 4) -> tuple[float, bool]:
@@ -392,18 +464,27 @@ def background_rate(info: "MediaInfo") -> float:
     per_s = read_bytes_per_s(info)
     if per_s <= 0:
         return 1.0
-    limit = BACKGROUND["net_bytes_per_s"] if is_network_path(info.path) else BACKGROUND["bytes_per_s"]
-    return min(max(1.0, limit / per_s), 200.0)
+    return min(max(1.0, background_limit(info)[0] / per_s), MAX_RATE)
 
 
 def _background_args(info: "MediaInfo") -> list[str]:
     """Opções de entrada do ffmpeg no modo segundo plano (antes do -i)."""
-    if not BACKGROUND["on"]:
-        return []
-    args = ["-threads", "1"]
-    if BACKGROUND["readrate_ok"] and not BACKGROUND["unlimited"]:
-        args += ["-readrate", f"{background_rate(info):.2f}"]
-    return args
+    return ["-threads", "1"] if BACKGROUND["on"] else []
+
+
+def _limiter(info: "MediaInfo") -> tuple[Optional[str], float]:
+    """(filtro que limita a velocidade no modo segundo plano, velocidade em x tempo real).
+
+    O limite é um filtro de áudio (arealtime), não a opção -readrate do ffmpeg: nas versões
+    novas do ffmpeg (as que vão dentro do instalador) o -readrate acima de poucas vezes o
+    tempo real desaba — medido: pedindo 30x, um MOV de câmera era lido a 0,05x. O filtro
+    segura a saída e, com ela, a leitura do arquivo, igual em todas as versões."""
+    if not BACKGROUND["on"] or BACKGROUND["unlimited"] or not BACKGROUND["limiter_ok"]:
+        return None, 0.0
+    rate = background_rate(info)
+    # limit: atrasos de até ~1 s (relógio grosso do sistema, disco ocupado) são recuperados;
+    # acima disso o filtro recomeça a contagem em vez de disparar para compensar
+    return f"arealtime=speed={rate:.2f}:limit={max(2.0, rate):.2f}", rate
 
 
 def _background_popen() -> tuple[list[str], dict]:
@@ -902,31 +983,39 @@ def channel_count(info: MediaInfo) -> int:
     return info.audio_streams if info.audio_streams > 1 else max(1, info.audio_channels)
 
 
-def _audio_input_args(info: MediaInfo, channel: Optional[int] = None) -> list[str]:
+def _audio_input_args(info: MediaInfo, channel: Optional[int] = None,
+                      limiter: Optional[str] = None) -> list[str]:
     """Argumentos de mapeamento de áudio. channel=None mistura tudo; channel=k (1..N)
-    usa só a trilha k (arquivos com várias trilhas) ou o canal k da 1ª trilha."""
+    usa só a trilha k (arquivos com várias trilhas) ou o canal k da 1ª trilha.
+    `limiter` é um filtro a mais no fim da cadeia (limite de velocidade do segundo plano)."""
+    tail = f",{limiter}" if limiter else ""
+    alone = ["-af", limiter] if limiter else []
     if channel:
         if info.audio_streams > 1:
             k = min(channel, info.audio_streams) - 1
-            return ["-map", f"0:a:{k}", "-ac", "1"]
+            return ["-map", f"0:a:{k}", "-ac", "1", *alone]
         k = min(channel, max(1, info.audio_channels)) - 1
-        return ["-map", "0:a:0", "-af", f"pan=mono|c0=c{k}"]
+        return ["-map", "0:a:0", "-af", f"pan=mono|c0=c{k}{tail}"]
     if info.audio_streams > 1:
         ins = "".join(f"[0:a:{i}]" for i in range(info.audio_streams))
         return ["-filter_complex",
-                f"{ins}amix=inputs={info.audio_streams}:duration=longest[aout]",
+                f"{ins}amix=inputs={info.audio_streams}:duration=longest{tail}[aout]",
                 "-map", "[aout]", "-ac", "1"]
-    return ["-map", "0:a:0", "-ac", "1"]
+    return ["-map", "0:a:0", "-ac", "1", *alone]
 
 
 _AVIO_STATS = re.compile(r"Statistics: (\d+) bytes read, (\d+) seeks")
 _ERR_LINE = re.compile(r"rror|nvalid|No such|denied|not found|Unable|Could not|failed", re.I)
+_NO_FILTER = re.compile(r"Filter not found|Option not found|No such filter", re.I)
+
+
+REPACE_AFTER = 5.0       # s de extração antes de julgar, no meio do arquivo, se a origem acompanha
 
 
 def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
                 cancel: Optional[threading.Event] = None,
                 progress: Optional[Callable[[float], None]] = None,
-                channel: Optional[int] = None) -> int:
+                channel: Optional[int] = None, _repaced: bool = False) -> int:
     """Decodifica o áudio para PCM 16-bit mono em `out_path`. Retorna nº de amostras."""
     ffmpeg = require_ffmpeg()
     # temporário próprio deste processo/thread: duas análises do mesmo arquivo (painel em
@@ -934,11 +1023,13 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
     tmp = out_path.with_name(f"{out_path.stem}.{os.getpid()}-{threading.get_ident()}.part")
     prefix, popen_kw = _background_popen()
     bg_args = _background_args(info)
+    limiter, rate = _limiter(info)
+    paced = bool(limiter) and background_limit(info)[1]
     # O ffmpeg roda em modo "verbose": no fim ele informa quantos bytes leu do arquivo. É
     # com essa medida que o limite do segundo plano é ajustado e que o progresso mostra a
     # velocidade real de leitura.
     cmd = [*prefix, ffmpeg, "-nostdin", "-hide_banner", "-v", "verbose",
-           *bg_args, "-i", info.path, "-vn", "-sn", "-dn", *_audio_input_args(info, channel),
+           *bg_args, "-i", info.path, "-vn", "-sn", "-dn", *_audio_input_args(info, channel, limiter),
            "-ar", str(sr), "-c:a", "pcm_s16le", "-f", "s16le",
            "-progress", "pipe:1", "-nostats", "-y", str(tmp)]
     proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -964,20 +1055,38 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
     t_start = time.monotonic()
     area0 = _reads_tick(+1, t_start)
     finished = False
+    speed = 0.0                               # velocidade real (x tempo real), dita pelo ffmpeg
+    too_slow = False
     try:
         for raw in proc.stdout:
             if cancel is not None and cancel.is_set():
                 proc.kill()
                 raise Cancelled()
             line = raw.decode("ascii", "ignore").strip()
-            if progress and line.startswith("out_time_us=") and info.duration > 0:
+            if line.startswith("out_time_us="):
+                if progress and info.duration > 0:
+                    try:
+                        us = int(line.split("=", 1)[1])
+                        progress(min(1.0, us / 1e6 / info.duration))
+                    except ValueError:
+                        pass
+            elif line.startswith("speed="):
                 try:
-                    us = int(line.split("=", 1)[1])
-                    progress(min(1.0, us / 1e6 / info.duration))
+                    speed = float(line.split("=", 1)[1].strip().rstrip("x"))
                 except ValueError:
-                    pass
+                    continue
+                # arquivo longo e a origem não acompanha o ritmo pedido: em vez de ficar o
+                # arquivo inteiro no limite dela, recomeça já no ritmo reduzido (uma vez só,
+                # e só se ainda falta bastante)
+                spent = time.monotonic() - t_start
+                if (limiter and not _repaced and speed > 0 and spent >= REPACE_AFTER
+                        and info.duration / speed - spent >= REPACE_AFTER
+                        and note_pace(info, rate, speed, read_bytes_per_s(info))):
+                    too_slow = True
+                    proc.kill()
+                    break
         proc.wait()
-        finished = True
+        finished = not too_slow
     finally:
         if proc.poll() is None:
             proc.kill()
@@ -995,17 +1104,20 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
     if cancel is not None and cancel.is_set():
         tmp.unlink(missing_ok=True)
         raise Cancelled()
+    if too_slow:
+        return extract_pcm(info, out_path, sr, cancel, progress, channel, _repaced=True)
     if proc.returncode != 0:
         tmp.unlink(missing_ok=True)
         lines = list(err_tail)
-        if BACKGROUND["on"] and BACKGROUND["readrate_ok"] and any("readrate" in ln for ln in lines):
-            BACKGROUND["readrate_ok"] = False        # ffmpeg antigo: segue sem limitar a leitura
+        if limiter and any(_NO_FILTER.search(ln) for ln in lines):
+            BACKGROUND["limiter_ok"] = False         # ffmpeg sem o filtro: segue sem limitar a leitura
             return extract_pcm(info, out_path, sr, cancel, progress, channel)
         errs = [ln for ln in lines if _ERR_LINE.search(ln)]
         raise FFmpegError((errs or lines or ["falha ao decodificar o áudio"])[-1])
-    rate = float(bg_args[bg_args.index("-readrate") + 1]) if "-readrate" in bg_args else 0.0
     note_read(info, io_stats[0], io_stats[1], t_start, t_end, rate,
-              parallel=area / (t_end - t_start) if t_end > t_start else 1.0)
+              parallel=area / (t_end - t_start) if t_end > t_start else 1.0, paced=paced or _repaced)
+    if limiter and info.duration > 0:
+        note_pace(info, rate, speed, io_stats[0] / info.duration)
     replace_file(tmp, out_path)
     return os.path.getsize(out_path) // 2
 

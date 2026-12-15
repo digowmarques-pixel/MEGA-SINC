@@ -184,16 +184,16 @@ def test_segundo_plano_mede_o_que_le(media, tmp_path, monkeypatch):
         assert M.background_rate(big) == pytest.approx(12e6 / (986_000 * 1.1))
         assert M.READ_LOG[-1]["bytes"] == 986_000 * 60 and M.READ_LOG[-1]["seeks"] == 1799
         assert M.recent_read_rate()[0] == pytest.approx(986_000 * 60 / 5.4)          # 10,9 MB/s
-        # arquivo que custa pouco para ler: rápido, mas nunca acima de 100x
+        # arquivo que custa pouco para ler: rápido, mas nunca acima de 100x o tempo real
         light = MediaInfo(path=big.path, duration=60.0, has_video=True, has_audio=True, audio_channels=2,
                           video_codec="h264", audio_codec="aac", format_name="mov,mp4,m4a,3gp,3g2,mj2")
         M.note_read(light, 64_000 * 60, 120, 0.0, 1.0, 12.0)
-        assert M.background_rate(light) == pytest.approx(12e6 / (64_000 * 1.1))     # 170x
+        assert M.background_rate(light) == 100.0                                       # seria 170x: teto de 100x
         M.note_read(light, 20_000 * 60, 60, 0.0, 1.0, 12.0)                            # mais leve ainda...
         light2 = MediaInfo(path=big.path, duration=60.0, has_video=True, has_audio=True, audio_channels=2,
                            video_codec="hevc", audio_codec="aac", format_name="mov,mp4,m4a,3gp,3g2,mj2")
         M.note_read(light2, 20_000 * 60, 60, 0.0, 1.0, 12.0)
-        assert M.background_rate(light2) == 200.0                                       # ...nunca acima de 200x
+        assert M.background_rate(light2) == 100.0                                       # ...nunca acima de 100x
         # MTS não tem como saltar o vídeo: lê tudo, devagar
         files = sorted((media / "camA").iterdir())
         ts = MediaInfo(path=str(files[0]), duration=60.0, has_video=True,
@@ -207,7 +207,7 @@ def test_segundo_plano_mede_o_que_le(media, tmp_path, monkeypatch):
         ts2 = MediaInfo(**{**ts.__dict__, "duration": 30.0})                 # mesmo tipo, dobro da taxa
         assert M.read_bytes_per_s(ts2) == pytest.approx(size / 30.0 * 1.05)
         # a medida fica guardada entre sessões
-        saved = json.loads(stats.read_text(encoding="utf-8"))
+        saved = json.loads(stats.read_text(encoding="utf-8"))["types"]
         assert saved[M.read_signature(big)]["per_s"] == pytest.approx(986_000)
         monkeypatch.setattr(M, "READ_STATS", {})
         M.load_read_stats(stats)
@@ -232,7 +232,8 @@ def test_segundo_plano_informa_a_leitura_real(media, tmp_path):
     assert prog["network"] is False
     assert events[-1]["type"] == "result" and events[-1]["prepared"] == 1
     stats = json.loads((tmp_path / "mega_sinc_cache" / "leitura-medida.json").read_text(encoding="utf-8"))
-    assert len(stats) == 1 and list(stats.values())[0]["per_s"] > 0
+    assert len(stats["types"]) == 1 and list(stats["types"].values())[0]["per_s"] > 0
+    assert stats["pace"] == {}                      # disco acompanhou: ritmo normal
     # arquivo que não existe: o erro continua claro mesmo com o log detalhado do ffmpeg
     r = subprocess.run([sys.executable, "-m", "megasinc", "prepare", "--machine", "--background",
                         "--list", str(tmp_path / "l.txt")], cwd=ROOT, capture_output=True, text=True,
@@ -256,12 +257,224 @@ def test_velocidades_da_escuta(tmp_path, monkeypatch):
         assert M.background_rate(local) == pytest.approx(30e6 / 1.1e6)
         M.set_background(True, speed="normal")
         assert M.background_rate(info) == pytest.approx(40e6 / 1.1e6)      # ~36x: 40 MB/s na rede
-        assert "-readrate" in M._background_args(info)
+        assert M._limiter(info) == ("arealtime=speed=36.36:limit=36.36", pytest.approx(40e6 / 1.1e6))
+        assert M._background_args(info) == ["-threads", "1"]
+        # o filtro entra no fim da cadeia de áudio em todos os modos de canal
+        multi = MediaInfo(**{**info.__dict__, "audio_streams": 4, "audio_channels": 1})
+        lim = "arealtime=speed=36.36:limit=36.36"
+        assert M._audio_input_args(info, None, lim) == ["-map", "0:a:0", "-ac", "1", "-af", lim]
+        assert M._audio_input_args(info, 2, lim) == ["-map", "0:a:0", "-af", "pan=mono|c0=c1," + lim]
+        assert M._audio_input_args(multi, 3, lim) == ["-map", "0:a:2", "-ac", "1", "-af", lim]
+        assert M._audio_input_args(multi, None, lim)[1].endswith(f"amix=inputs=4:duration=longest,{lim}[aout]")
         M.set_background(True, speed="fast")
-        assert M._background_args(info) == ["-threads", "1"]               # sem limite
+        assert M._limiter(info) == (None, 0.0)                             # sem limite
+        assert M._background_args(info) == ["-threads", "1"]
     finally:
         M.set_background(False)
-    assert M._background_args(info) == []
+    assert M._background_args(info) == [] and M._limiter(info) == (None, 0.0)
+
+
+def test_limite_de_leitura_e_respeitado_de_verdade(tmp_path):
+    """Mede a escuta em segundo plano de ponta a ponta: a leitura real fica perto do limite.
+
+    Nas versões 1.7.1 a 1.8.0 o limite usava a opção -readrate do ffmpeg; com o ffmpeg novo
+    (o que vai no instalador) ela desaba para ~2x o tempo real quando se pede mais que
+    poucas vezes — a escuta lia ~2 MB/s em vez de 12 a 30. O limite agora é um filtro."""
+    import wave
+    wav = tmp_path / "longo.wav"
+    rng = np.random.default_rng(7)
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes((rng.standard_normal(48000 * 120) * 3000).astype("<i2").tobytes())
+    limit = 2_880_000                        # 30x o tempo real para este arquivo (96 kB/s)
+    env = dict(os.environ, TMPDIR=str(tmp_path), TEMP=str(tmp_path), TMP=str(tmp_path),
+               MEGASINC_BG_BYTES=str(limit))
+    r = subprocess.run([sys.executable, "-m", "megasinc", "prepare", "--machine", "--background", str(wav)],
+                       cwd=ROOT, capture_output=True, text=True, timeout=300, env=env)
+    assert r.returncode == 0, r.stderr
+    prog = [e for e in map(json.loads, r.stdout.strip().splitlines()) if e.get("read_bytes")][-1]
+    assert prog["read_bytes"] >= 0.95 * wav.stat().st_size
+    assert 0.6 * limit < prog["read_rate"] < 1.25 * limit, prog      # 120 s de áudio em ~4 s
+
+
+def test_ritmo_cai_quando_a_origem_nao_acompanha(tmp_path, monkeypatch):
+    """O limite em MB/s não protege um servidor lento (um NAS de discos rígidos satura com
+    os saltos de um arquivo de câmera muito antes de 40 MB/s). Quando o ffmpeg anda bem
+    abaixo da velocidade pedida, as próximas leituras usam só parte do que a origem entregou."""
+    monkeypatch.setattr(M, "READ_STATS", {})
+    monkeypatch.setattr(M, "PACE", {})
+    monkeypatch.setattr(M, "_read_stats_file", None)
+    net = MediaInfo(path=r"\\nas\job\CAM 01\P1457001.MOV", duration=120.0, has_video=True,
+                    has_audio=True, audio_channels=4, format_name="mov,mp4,m4a,3gp,3g2,mj2",
+                    audio_bitrate=4608000, video_codec="h264", audio_codec="pcm_s24le")
+    other = MediaInfo(**{**net.__dict__, "path": r"\\nas\arquivo morto\A001.MOV"})
+    M.note_read(net, 1_000_000 * 120, 3600, 0.0, 10.0)          # este tipo: 1 MB por segundo de mídia
+    stats = tmp_path / "leitura-medida.json"
+    M.load_read_stats(stats)
+    try:
+        M.set_background(True, speed="normal")
+        assert M.background_limit(net) == (40e6, False)
+        full = M.background_rate(net)                             # 36x
+        # andou a 35x de 36x pedidos: a origem acompanha, nada muda
+        assert M.note_pace(net, full, 35.0, 1e6) is False and M.PACE == {}
+        # andou a 8x de 36x: o servidor só entrega 8 MB/s neste tipo de leitura
+        assert M.note_pace(net, full, 8.0, 1e6) is True
+        assert M.PACE["//nas/job"]["ceil"] == pytest.approx(8e6)
+        assert M.background_limit(net) == (pytest.approx(4e6), True)           # metade
+        assert M.background_rate(net) == pytest.approx(4e6 / 1.1e6)
+        assert M.background_limit(other) == (40e6, False)                      # outro compartilhamento
+        # mesmo no ritmo reduzido a origem não acompanha (o Premiere está lendo): cai de novo
+        assert M.note_pace(net, M.background_rate(net), 2.0, 1e6) is True
+        assert M.background_limit(net) == (pytest.approx(1e6), True)
+        M.set_background(True, speed="light")                                  # leve: fatia menor
+        assert M.background_limit(net) == (pytest.approx(0.6e6), True)
+        # arquivo curto demais para medir, ou velocidade pedida já mínima: não conclui nada
+        M.PACE.clear()
+        short = MediaInfo(**{**net.__dict__, "duration": 2.0})
+        assert M.note_pace(short, 36.0, 8.0, 1e6) is False                     # 0,25 s de leitura
+        assert M.note_pace(net, 1.2, 0.5, 1e6) is False
+        # guardado para a próxima vez que o painel retomar a escuta...
+        M.set_background(True, speed="normal")
+        assert M.note_pace(net, full, 8.0, 1e6) is True
+        saved = json.loads(stats.read_text(encoding="utf-8"))["pace"]
+        assert saved["//nas/job"]["ceil"] == pytest.approx(8e6)
+        monkeypatch.setattr(M, "PACE", {})
+        M.load_read_stats(stats)
+        assert M.background_limit(net) == (pytest.approx(4e6), True)
+        # ...mas vale por pouco tempo: depois mede de novo no limite normal
+        M.PACE["//nas/job"]["t"] -= M.PACE_TTL + 1
+        assert M.background_limit(net) == (40e6, False)
+        saved["//nas/job"]["t"] -= M.PACE_TTL + 1
+        stats.write_text(json.dumps({"types": {}, "pace": saved}), encoding="utf-8")
+        monkeypatch.setattr(M, "PACE", {})
+        M.load_read_stats(stats)
+        assert M.PACE == {}
+    finally:
+        M.set_background(False)
+
+
+def _slow_ffmpeg(tmp_path, readrate):
+    """Um "ffmpeg" que entrega o arquivo devagar (como um servidor no limite) e anota cada
+    extração que fez."""
+    real = M.require_ffmpeg()
+    log = tmp_path / "ffmpeg-chamadas.txt"
+    fake = tmp_path / "ffmpeg-lento"
+    fake.write_text(f"""#!{sys.executable}
+import os, sys
+args = sys.argv[1:]
+if "-i" in args and "-progress" in args:
+    i = args.index("-i")
+    args[i:i] = ["-readrate", "{readrate}"]
+    with open({str(log)!r}, "a") as f:
+        f.write(" ".join(a for a in args if "arealtime" in a) + "\\n")
+os.execv({real!r}, [{real!r}, *args])
+""", encoding="utf-8")
+    fake.chmod(0o755)
+    return fake, log
+
+
+def _tone(path, seconds, seed):
+    import wave
+    rng = np.random.default_rng(seed)
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(48000)
+        w.writeframes((rng.standard_normal(48000 * seconds) * 3000).astype("<i2").tobytes())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="usa um script no lugar do ffmpeg")
+def test_ritmo_reduzido_de_ponta_a_ponta(tmp_path):
+    """Com a origem entregando só 3x o tempo real (pedidos 30x), o segundo arquivo já é
+    ouvido em ritmo reduzido, o painel é avisado e a medida fica guardada."""
+    fake, log = _slow_ffmpeg(tmp_path, 3)
+    a, b = tmp_path / "A.wav", tmp_path / "B.wav"
+    _tone(a, 9, 1)
+    _tone(b, 9, 2)
+    env = dict(os.environ, TMPDIR=str(tmp_path), TEMP=str(tmp_path), TMP=str(tmp_path),
+               MEGASINC_BG_BYTES=str(30 * 96_000), MEGASINC_FFMPEG=str(fake))
+    r = subprocess.run([sys.executable, "-m", "megasinc", "prepare", "--machine", "--background", str(a), str(b)],
+                       cwd=ROOT, capture_output=True, text=True, timeout=300, env=env)
+    assert r.returncode == 0, r.stderr
+    events = [json.loads(ln) for ln in r.stdout.strip().splitlines()]
+    assert events[-1]["prepared"] == 2 and not events[-1]["failed"]
+    first, second = [e for e in events if e.get("read_bytes")]
+    assert "paced" not in first and second["paced"] is True
+    speeds = [float(re.search(r"arealtime=speed=([0-9.]+)", ln).group(1)) for ln in log.read_text().splitlines()]
+    assert len(speeds) == 2 and speeds[0] == pytest.approx(30, rel=0.1)
+    assert speeds[1] == pytest.approx(1.5, rel=0.25), speeds           # metade dos 3x que a origem entrega
+    pace = json.loads((tmp_path / "mega_sinc_cache" / "leitura-medida.json").read_text(encoding="utf-8"))["pace"]
+    assert list(pace.values())[0]["ceil"] == pytest.approx(3 * 96_000, rel=0.25)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="usa um script no lugar do ffmpeg")
+def test_arquivo_longo_recomeca_no_ritmo_reduzido(tmp_path, monkeypatch):
+    """Arquivo longo com a origem no limite: não fica o arquivo inteiro forçando o servidor —
+    depois de alguns segundos recomeça no ritmo reduzido (uma vez só)."""
+    from collections import deque
+    # origem a 4x (o -readrate do ffmpeg novo desaba acima de ~5x; 4x vale nas duas versões)
+    fake, log = _slow_ffmpeg(tmp_path, 4)
+    wav = tmp_path / "longo.wav"
+    _tone(wav, 24, 3)
+    monkeypatch.setenv("MEGASINC_FFMPEG", str(fake))
+    monkeypatch.setattr(M, "_tool_cache", {})
+    monkeypatch.setattr(M, "READ_STATS", {})
+    monkeypatch.setattr(M, "PACE", {})
+    monkeypatch.setattr(M, "READ_LOG", deque(maxlen=16))
+    monkeypatch.setattr(M, "_read_stats_file", None)
+    monkeypatch.setattr(M, "REPACE_AFTER", 1.5)
+    info = M.probe(str(wav))
+    M.set_background(True, bytes_per_s=30 * 96_000)
+    try:
+        t0 = time.time()
+        n = M.extract_pcm(info, tmp_path / "longo.pcm")
+        took = time.time() - t0
+    finally:
+        M.set_background(False)
+    assert n == pytest.approx(24 * M.ANALYSIS_SR, rel=0.01)                # áudio completo
+    speeds = [float(re.search(r"arealtime=speed=([0-9.]+)", ln).group(1)) for ln in log.read_text().splitlines()]
+    assert len(speeds) == 2 and speeds[0] == pytest.approx(30, rel=0.1)    # recomeçou uma vez
+    assert speeds[1] == pytest.approx(2.0, rel=0.3), speeds                # metade dos 4x entregues
+    assert M.READ_LOG[-1]["paced"] is True
+    assert took > 24 / 4                                                   # mais devagar que no limite da origem
+    assert not list(tmp_path.glob("*.part"))                               # sem resto do primeiro ffmpeg
+
+
+@pytest.mark.skipif(os.name == "nt", reason="usa um script no lugar do ffmpeg")
+def test_ffmpeg_sem_o_filtro_de_limite(tmp_path, monkeypatch):
+    """ffmpeg sem o filtro de limite (versão estranha): a escuta continua, só que sem limite."""
+    from collections import deque
+    real = M.require_ffmpeg()
+    fake = tmp_path / "ffmpeg-sem-filtro"
+    fake.write_text(f"""#!{sys.executable}
+import os, sys
+if any("arealtime" in a for a in sys.argv[1:]):
+    sys.stderr.write("[AVFilterGraph @ 0x1] No such filter: 'arealtime'\\n")
+    sys.stderr.write("Error opening output files: Filter not found\\n")
+    sys.exit(1)
+os.execv({real!r}, [{real!r}, *sys.argv[1:]])
+""", encoding="utf-8")
+    fake.chmod(0o755)
+    wav = tmp_path / "curto.wav"
+    _tone(wav, 6, 4)
+    monkeypatch.setenv("MEGASINC_FFMPEG", str(fake))
+    monkeypatch.setattr(M, "_tool_cache", {})
+    monkeypatch.setattr(M, "READ_STATS", {})
+    monkeypatch.setattr(M, "PACE", {})
+    monkeypatch.setattr(M, "READ_LOG", deque(maxlen=16))
+    monkeypatch.setattr(M, "_read_stats_file", None)
+    info = M.probe(str(wav))
+    M.set_background(True, bytes_per_s=30 * 96_000)
+    try:
+        assert M._limiter(info)[0]
+        n = M.extract_pcm(info, tmp_path / "curto.pcm")
+        assert n == pytest.approx(6 * M.ANALYSIS_SR, rel=0.01)
+        assert M.BACKGROUND["limiter_ok"] is False and M._limiter(info) == (None, 0.0)
+    finally:
+        M.set_background(False)
+        M.BACKGROUND["limiter_ok"] = True
 
 
 def test_leitura_somada_com_dois_arquivos(monkeypatch):
@@ -327,7 +540,7 @@ def test_sincronizar_mostra_a_leitura(media, tmp_path):
     assert rep.synced == 5 and rep.errors == 0
     reading = [m for m in msgs if "lendo" in m]
     assert reading and all(re.search(r"Analisando áudio: .+ · lendo \d+,\d MB/s$", m) for m in reading), reading[:3]
-    stats = json.loads((cache / "leitura-medida.json").read_text(encoding="utf-8"))
+    stats = json.loads((cache / "leitura-medida.json").read_text(encoding="utf-8"))["types"]
     assert stats and all(v["per_s"] > 0 for v in stats.values())
     # tudo já analisado: nada é lido de novo, nenhuma velocidade aparece
     msgs.clear()

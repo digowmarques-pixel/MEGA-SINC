@@ -67,6 +67,7 @@ function bootstrap(cfg) {
       E.openUrl = (u) => { calls.push({ engine: "openUrl", url: u }); };
       E.runPrepare = function (cmd, files) {
         calls.push({ engine: "prepare", files: files.slice(), speed: arguments[3] });
+        window.__prepProgress = arguments[2];         // o teste manda mais eventos do motor
         // o motor informa a leitura real de cada arquivo pronto
         setTimeout(() => arguments[2] && arguments[2](1 / files.length, files[0],
           { type: "progress", read_bytes: 59200000, read_seconds: 5.4, read_rate: 10962963, network: true }), 30);
@@ -234,6 +235,12 @@ none.clips.forEach((c) => { c.synced = false; c.status = "não sincronizado"; c.
     assert.strictEqual((await t.calls("c.host === 'readTimeline'")).length, 1, "timeline lida uma vez só");
     await t.page.waitForFunction(() => /lendo 11,0 MB\/s da rede/.test(document.getElementById("bgStatus").textContent));
     if (process.env.MEGASINC_SHOTS) { await t.page.screenshot({ path: process.env.MEGASINC_SHOTS + "/ouvindo.png", fullPage: true }); }
+    // servidor no limite: o motor reduziu o ritmo sozinho e o painel explica
+    await t.page.evaluate((b) => window.__prepProgress(2 / 3, b, { type: "progress", read_bytes: 3100000,
+      read_seconds: 1, read_rate: 3100000, network: true, paced: true }), B);
+    assert.strictEqual(await text(t.page, "bgStatus"),
+      "Ouvindo em segundo plano… 67% · lendo 3,1 MB/s da rede (ritmo reduzido: o servidor está no limite)");
+    if (process.env.MEGASINC_SHOTS) { await t.page.screenshot({ path: process.env.MEGASINC_SHOTS + "/ritmo.png", fullPage: true }); }
     await t.page.evaluate(() => { window.__cfg.pos = 12.5; });          // usuário deu play
     await t.page.waitForFunction(() => window.__calls.some((c) => c.engine === "prepareCancel"), null, { timeout: 9000 });
     assert(/Pausado/.test(await text(t.page, "bgStatus")));

@@ -152,7 +152,7 @@ def main() -> int:
     # 2) análise em segundo plano: arquivo novo (o ffmpeg precisa ler de verdade), e o motor
     #    informa quanto leu — é a medida que ajusta o limite de leitura e aparece no painel
     fresh = ROOT / "escuta" / "ESCUTA_0001.wav"
-    write_wav(fresh, bursts(40, 5))
+    write_wav(fresh, bursts(90, 5))
     code, out, err = run(["prepare", "--machine", "--background", str(fresh)])
     res = result_of(out)
     assert code == 0 and res["prepared"] == 1 and not res["failed"], (out[-500:], err[-500:])
@@ -161,8 +161,11 @@ def main() -> int:
     assert read, "o motor não informou a leitura (o ffmpeg embutido não deu a estatística?):\n" + out[-800:]
     assert 0.5 * size <= read[-1]["read_bytes"] <= 1.2 * size, (read[-1], size)
     assert read[-1]["read_rate"] > 0 and read[-1]["network"] is False, read[-1]
-    # limite de 1 MB/s (MEGASINC_BG_BYTES): a leitura medida não pode passar muito disso
+    # limite de 1 MB/s (MEGASINC_BG_BYTES): a leitura medida fica perto dele — nem acima,
+    # nem muito abaixo. Com o ffmpeg novo, o limite antigo (-readrate) caía para ~0,15 MB/s
+    # (quase tempo real) e a escuta em segundo plano levava dezenas de minutos.
     assert read[-1]["read_rate"] < 1.6e6, read[-1]
+    assert read[-1]["read_rate"] > 0.5e6, ("a escuta em segundo plano está muito abaixo do limite", read[-1])
     stats = ROOT / "mega_sinc_cache" / "leitura-medida.json"
     assert stats.is_file() and json.loads(stats.read_text(encoding="utf-8")), "medida de leitura não foi guardada"
     say(f"ok: análise em segundo plano (leu {read[-1]['read_bytes'] / 1e6:.1f} MB a "

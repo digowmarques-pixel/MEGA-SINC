@@ -330,6 +330,8 @@ def run_prepare(args) -> int:
                 rate, network = recent_read_rate()
                 ev.update(read_bytes=read["bytes"], read_seconds=round(read["end"] - read["start"], 2),
                           read_rate=int(rate), network=bool(network))
+                if read.get("paced"):       # a origem não acompanhava: ritmo reduzido sozinho
+                    ev["paced"] = True
             out(ev)
     with ThreadPoolExecutor(max(1, workers)) as ex:
         list(ex.map(one, files))

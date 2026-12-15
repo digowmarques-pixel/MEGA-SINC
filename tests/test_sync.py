@@ -347,12 +347,16 @@ def test_prepare_background_mode(media, tmp_path):
     M.set_background(True, bytes_per_s=1e6)
     try:
         args = M._background_args(info)
+        limiter, rate = M._limiter(info)
         prefix, kw = M._background_popen()
     finally:
         M.set_background(False)
-    assert args[:2] == ["-threads", "1"] and "-readrate" in args
-    assert 1.0 <= float(args[args.index("-readrate") + 1]) <= 200.0
-    assert M._background_args(info) == []          # desligado: comando normal
+    assert args == ["-threads", "1"]
+    # o limite é um filtro de áudio (funciona igual em qualquer versão do ffmpeg)
+    assert 1.0 <= rate <= 200.0 and limiter.startswith(f"arealtime=speed={rate:.2f}:limit=")
+    assert M._audio_input_args(info, None, limiter)[-2:] == ["-af", limiter]
+    assert M._audio_input_args(info, 1, limiter)[-1].endswith("," + limiter)
+    assert M._background_args(info) == [] and M._limiter(info) == (None, 0.0)     # desligado: comando normal
     import sys
     root = Path(__file__).resolve().parent.parent
     env = dict(os.environ, TMPDIR=str(tmp_path), TEMP=str(tmp_path), TMP=str(tmp_path))

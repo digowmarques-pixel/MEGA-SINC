@@ -79,10 +79,12 @@ segundos. O logo anima enquanto ele ouve. A escuta é leve de propósito: um arq
 prioridade mínima, leitura limitada e pausa enquanto a timeline está tocando. O limite é
 ajustável em ⚙ (*Velocidade da escuta em segundo plano*): **Leve** (até 12 MB/s na rede, para
 Wi-Fi ou rede de 100 Mbit), **Normal** (até 40 MB/s, cerca de um terço de um link gigabit) ou
-**Rápida** (sem limite, dois arquivos por vez). O limite é calculado pelo que o Mega Sinc mede
-de verdade em cada tipo de arquivo, e o painel mostra a leitura real ("lendo 35,2 MB/s da
-rede") enquanto ouve e enquanto sincroniza. Em MOV, MP4 e MXF só o áudio é lido (o vídeo é pulado); em MTS/AVCHD o arquivo
-precisa ser lido inteiro. Clicar em Sincronizar sempre usa a velocidade total.
+**Rápida** (sem limite, dois arquivos por vez). Se o servidor ou o disco não acompanha, o
+Mega Sinc reduz o ritmo sozinho para metade do que ele está entregando ("ritmo reduzido: o
+servidor está no limite"). O limite é calculado pelo que o Mega Sinc mede de verdade em cada
+tipo de arquivo, e o painel mostra a leitura real ("lendo 35,2 MB/s da rede") enquanto ouve e
+enquanto sincroniza. Em MOV, MP4 e MXF só o áudio é lido (o vídeo é pulado); em MTS/AVCHD o
+arquivo precisa ser lido inteiro. Clicar em Sincronizar sempre usa a velocidade total.
 
 **Nada some sem aviso** — o painel só recoloca arquivos de áudio/vídeo. Se a sequência tiver
 títulos, gráficos, imagens, sequências aninhadas ou clipes cortados/repetidos, a cópia
