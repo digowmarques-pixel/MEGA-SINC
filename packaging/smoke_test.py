@@ -129,6 +129,60 @@ def kill_scenario(long_wav: Path, how: str) -> None:
     say(f"ok: motor encerrado ({how}) -> nenhum ffmpeg sobrando")
 
 
+def extensions_dir() -> Path:
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "Adobe" / "CEP" / "extensions"
+    if WIN:
+        return Path(os.environ["APPDATA"]) / "Adobe" / "CEP" / "extensions"
+    return Path.home() / ".config" / "Adobe" / "CEP" / "extensions"
+
+
+def install_check(version: str) -> None:
+    """Instala o painel com o executável e confere arquivo por arquivo contra o painel do
+    repositório, além do modo de extensões não assinadas (PlayerDebugMode)."""
+    src = Path(__file__).resolve().parent.parent / "premiere-panel"
+    dest = extensions_dir() / "com.megasinc.premiere"
+    if ".app/" in CMD[0]:                     # como o painel está dentro do app do Mac
+        contents = Path(CMD[0].split(".app/")[0] + ".app") / "Contents"
+        for sub in ("Frameworks", "Resources"):
+            p = contents / sub / "premiere-panel"
+            say(f"   {sub}/premiere-panel: " + ("link -> " + os.readlink(p) if p.is_symlink() else
+                                                  "pasta" if p.is_dir() else "não existe"))
+    code, out, err = run(["install-panel", "--machine"])
+    assert code == 0, f"install-panel falhou ({code}):\n{out[-1500:]}\n{err[-1500:]}"
+    res = result_of(out)
+    say(f"   painel instalado em: {res.get('dest')}")
+    assert Path(res["dest"]) == dest, (res["dest"], dest)
+    expected = sorted(str(f.relative_to(src)) for f in src.rglob("*")
+                      if f.is_file() and f.name not in (".debug", ".DS_Store"))
+    got = sorted(str(f.relative_to(dest)) for f in dest.rglob("*") if f.is_file())
+    missing = [f for f in expected if f not in got]
+    assert not missing, f"faltam arquivos no painel instalado: {missing}\ninstalados: {got}"
+    for rel in expected:
+        a, b = (src / rel).read_bytes(), (dest / rel).read_bytes()
+        assert a.replace(b"\r\n", b"\n") == b.replace(b"\r\n", b"\n"), f"arquivo diferente: {rel}"
+    assert f'ExtensionBundleVersion="{version}"' in (dest / "CSXS" / "manifest.xml").read_text("utf-8")
+    if sys.platform == "darwin":
+        bad = []
+        for v in range(9, 17):
+            r = subprocess.run(["/usr/bin/defaults", "read", f"com.adobe.CSXS.{v}", "PlayerDebugMode"],
+                               capture_output=True, text=True)
+            if r.stdout.strip() != "1":
+                bad.append((v, r.stdout.strip(), r.stderr.strip()[-200:]))
+        assert not bad, f"PlayerDebugMode não ficou ligado: {bad}"
+    elif WIN:
+        import winreg  # type: ignore
+        for v in range(9, 17):
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"Software\Adobe\CSXS.{v}") as k:
+                assert winreg.QueryValueEx(k, "PlayerDebugMode")[0] == "1", v
+    # de novo por cima (o caso "atualizar com o painel já instalado") e a remoção
+    code, out, err = run(["install-panel", "--machine"])
+    assert code == 0, err[-1500:]
+    code, out, err = run(["install-panel", "--uninstall"])
+    assert code == 0 and not dest.exists(), (out, err)
+    say(f"ok: painel instalado de verdade ({len(expected)} arquivos conferidos, modo de extensões ligado) e removido")
+
+
 def main() -> int:
     say("comando: " + " ".join(CMD))
     code, out, _ = run(["--version"])
@@ -213,6 +267,9 @@ def main() -> int:
     res = result_of(out)
     assert code == 0 and res["version"] == version and "updated" in res, out
     say("ok: consulta de atualização do painel (" + str(res.get("bundled")) + ")")
+
+    # 5) painel: instalação de verdade, como o menu Ajuda › Instalar painel do Premiere faz
+    install_check(version)
     say("TUDO CERTO")
     return 0
 
