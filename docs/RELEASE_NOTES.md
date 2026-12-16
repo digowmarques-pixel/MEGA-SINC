@@ -1,4 +1,4 @@
-## Mega Sinc 1.8.1
+## Mega Sinc 1.8.2
 
 Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 
@@ -7,13 +7,19 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 |---|---|
 | `MegaSinc-macOS-arm64.dmg` | Mac M1, M2, M3, M4 |
 | `MegaSinc-macOS-x86_64.dmg` | Mac Intel |
-| `MegaSinc-Setup-1.8.1.exe` | Windows (instalador) |
+| `MegaSinc-Setup-1.8.2.exe` | Windows (instalador) |
 | `MegaSinc-Windows-x64-portable.zip` | Windows (sem instalar) |
-| `MegaSinc-Premiere-Panel-1.8.1.zip` | Painel do Premiere (instalação manual) |
+| `MegaSinc-Premiere-Panel-1.8.2.zip` | Painel do Premiere (instalação manual) |
 
 ### Primeira abertura
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
+
+### Painel do Premiere no Mac — 1.8.2
+- **O app pergunta se quer instalar o painel** na primeira vez que abre num Mac com Premiere. Antes, no Mac, o painel só era instalado pelo menu Ajuda, e muita gente não achava.
+- **Erros explicados:** se a pasta de extensões da Adobe não deixa gravar (às vezes o instalador da Adobe a cria com outro dono), o app mostra o comando que resolve. Se não conseguir liberar extensões no Premiere, também avisa, em vez de dizer que instalou.
+- **Instalação manual pelo Terminal** descrita no README, para quando o app não abre no Mac.
+- O teste automático agora instala o painel de verdade no Windows e nos dois Macs e confere cada arquivo.
 
 ### Leitura na rede — 1.8.1
 **Por que a escuta em segundo plano estava lenta, mesmo em rede gigabit:** para não pesar no Premiere, o Mega Sinc limita a velocidade de leitura enquanto ouve. Esse limite usava uma opção do próprio ffmpeg que, na versão do ffmpeg que vai dentro do instalador, não funciona direito: pedindo 10 a 40 vezes o tempo real, ele lia só ~2 vezes. Medido no Windows e nos dois Macs: a escuta lia cerca de **2 MB/s**, qualquer que fosse a rede — uma hora de gravação levava ~30 minutos para ser ouvida. Isso vinha desde a 1.7.1 (a correção da 1.8.0 não chegou a valer no app instalado). Clicar em **Sincronizar** nunca teve esse limite.

@@ -63,9 +63,29 @@ Arraste as pastas do job, clique em **Sincronizar** e exporte a timeline pronta 
 Sincronize sem sair do Premiere (2022 ou mais novo, Mac e Windows):
 
 1. Instale o painel: no app Mega Sinc, **Ajuda › Instalar painel do Premiere Pro…** (no
-   Windows, o instalador já oferece essa opção). Pela linha de comando:
-   `megasinc install-panel`.
-2. Reinicie o Premiere e abra **Janela › Extensões › Mega Sinc**.
+   Windows, o instalador já oferece essa opção; no Mac, o app pergunta na primeira vez que
+   abre, se houver Premiere instalado). Pela linha de comando: `megasinc install-panel`.
+2. Feche o Premiere por completo (no Mac, ⌘Q) e abra de novo: **Janela › Extensões ›
+   Mega Sinc** (nas versões mais novas do Premiere o menu pode se chamar *Extensões
+   (legado)*).
+
+**Mac sem conseguir abrir o app** — dá para instalar só o painel pelo Terminal. Baixe o
+`MegaSinc-Premiere-Panel-<versão>.zip` da Release e rode (troque o nome do arquivo se
+precisar):
+
+```bash
+mkdir -p ~/Library/Application\ Support/Adobe/CEP/extensions
+```
+
+```bash
+unzip -o ~/Downloads/MegaSinc-Premiere-Panel-1.8.2.zip -d ~/Library/Application\ Support/Adobe/CEP/extensions/
+```
+
+```bash
+for v in 9 10 11 12 13 14 15 16; do defaults write com.adobe.CSXS.$v PlayerDebugMode -string 1; done
+```
+
+O painel ainda precisa do app Mega Sinc em Aplicativos para sincronizar.
 3. **Timeline** (padrão): jogue todos os clipes numa sequência — pode ser tudo numa trilha
    só —, deixe-a aberta e clique no botão grande **SINCRONIZAR**. A mesma sequência é
    reorganizada: uma trilha por câmera/gravador (câmeras com vários canais ganham um bloco

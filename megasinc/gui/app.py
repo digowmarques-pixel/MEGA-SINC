@@ -38,6 +38,32 @@ def _app_icon():
     return QIcon(draw_logo(256))
 
 
+def offer_panel(w) -> None:
+    """Mac: não há instalador, então o painel do Premiere só era instalado pelo menu Ajuda
+    (e muita gente não achava). Na primeira vez que o app abre num Mac com Premiere e sem
+    o painel, pergunta uma vez."""
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QMessageBox
+
+    from .. import APP_NAME
+    from ..panel_install import installed_version, premiere_installed
+    try:
+        st = QSettings()
+        if st.value("panel/offered", False, type=bool) or installed_version() or not premiere_installed():
+            return
+        st.setValue("panel/offered", True)
+    except Exception:  # noqa: BLE001
+        return
+    r = QMessageBox.question(w, APP_NAME, (
+        "Instalar o painel do Mega Sinc no Premiere Pro?\n\n"
+        "Com ele você sincroniza direto na timeline do Premiere "
+        "(Janela › Extensões › Mega Sinc).\n\n"
+        "Depois dá para instalar a qualquer momento em Ajuda › Instalar painel do Premiere Pro."),
+        QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+    if r == QMessageBox.Yes:
+        w.on_install_panel()
+
+
 def run_gui() -> int:
     from PySide6.QtWidgets import QApplication
 
@@ -62,6 +88,9 @@ def run_gui() -> int:
                   "Feche e abra o Premiere para usar a nova versão.")
     except Exception:  # noqa: BLE001
         pass
+    if sys.platform == "darwin":
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(700, lambda: offer_panel(w))
     # arquivos passados na linha de comando (ou "Abrir com…")
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     projects = [a for a in args if a.lower().endswith(".megasinc")]

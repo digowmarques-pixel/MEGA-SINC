@@ -717,3 +717,30 @@ def test_painel_instalado_e_atualizado_sozinho(tmp_path):
     man.write_text(man.read_text(encoding="utf-8").replace(
         f'ExtensionBundleVersion="{new}"', 'ExtensionBundleVersion="99.0.0"'), encoding="utf-8")
     assert update_if_outdated(tmp_path) is None              # nunca volta versão
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="permissões POSIX de usuário comum")
+def test_painel_sem_permissao_explica_o_que_fazer(tmp_path, monkeypatch):
+    """Pasta de extensões da Adobe sem permissão de escrita: erro claro, não um traceback."""
+    from megasinc import panel_install as PI
+    root = tmp_path / "extensions"
+    root.mkdir()
+    root.chmod(0o500)
+    monkeypatch.setattr(PI.sys, "platform", "darwin")
+    try:
+        with pytest.raises(PI.PanelInstallError) as e:
+            PI.install_panel(root, debug_mode=False)
+    finally:
+        root.chmod(0o700)
+    assert "Sem permissão" in str(e.value) and "chown" in str(e.value)
+
+
+def test_painel_sem_modo_de_extensoes_avisa(tmp_path, monkeypatch):
+    """Se não der para ligar o PlayerDebugMode, o Premiere não mostraria o painel: avisa."""
+    from megasinc import panel_install as PI
+    monkeypatch.setattr(PI.sys, "platform", "darwin")
+    monkeypatch.setattr(PI, "enable_debug_mode", lambda: [])
+    with pytest.raises(PI.PanelInstallError) as e:
+        PI.install_panel(tmp_path)
+    assert "PlayerDebugMode" in str(e.value) and "defaults write" in str(e.value)
+    assert (tmp_path / PI.BUNDLE_ID / "CSXS" / "manifest.xml").is_file()      # arquivos copiados

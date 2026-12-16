@@ -43,9 +43,13 @@ def enable_debug_mode() -> list[str]:
     """Permite carregar extensões não assinadas (necessário para o painel)."""
     done = []
     if sys.platform == "darwin":
+        tool = "/usr/bin/defaults" if os.path.exists("/usr/bin/defaults") else "defaults"
         for v in CSXS_VERSIONS:
-            r = subprocess.run(["defaults", "write", f"com.adobe.CSXS.{v}", "PlayerDebugMode",
-                                "1"], capture_output=True)
+            try:
+                r = subprocess.run([tool, "write", f"com.adobe.CSXS.{v}", "PlayerDebugMode",
+                                    "-string", "1"], capture_output=True, timeout=20)
+            except (OSError, subprocess.SubprocessError):
+                continue
             if r.returncode == 0:
                 done.append(f"CSXS.{v}")
     elif sys.platform == "win32":
@@ -79,6 +83,34 @@ def install_panel(dest_root: Path | None = None, debug_mode: bool = True) -> Pat
     src = panel_source()
     dest = (dest_root or extensions_dir()) / BUNDLE_ID
     files = _panel_files(src)
+    try:
+        _copy_files(src, dest, files)
+    except PermissionError as e:
+        raise PanelInstallError(_permission_hint(dest, e)) from e
+    if debug_mode and not enable_debug_mode() and sys.platform in ("darwin", "win32"):
+        raise PanelInstallError(
+            "Os arquivos do painel foram copiados, mas não foi possível liberar extensões "
+            "não assinadas no Premiere (PlayerDebugMode)." + (
+                "\n\nNo Terminal, rode:\n  for v in 9 10 11 12 13 14 15 16; do defaults write "
+                "com.adobe.CSXS.$v PlayerDebugMode -string 1; done" if sys.platform == "darwin" else ""))
+    return dest
+
+
+class PanelInstallError(RuntimeError):
+    """Falha de instalação com uma explicação que o usuário entende."""
+
+
+def _permission_hint(dest: Path, e: OSError) -> str:
+    msg = f"Sem permissão para gravar o painel em:\n{dest}\n({e.strerror or e})"
+    if sys.platform == "darwin":
+        msg += ("\n\nA pasta do Adobe CEP foi criada por outro usuário (às vezes o próprio "
+                "instalador da Adobe faz isso). No Terminal, rode:\n"
+                "  sudo chown -R $(whoami) ~/Library/Application\\ Support/Adobe/CEP\n"
+                "e instale o painel de novo.")
+    return msg
+
+
+def _copy_files(src: Path, dest: Path, files: list[Path]) -> None:
     for rel in files:
         target = dest / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -101,9 +133,6 @@ def install_panel(dest_root: Path | None = None, debug_mode: bool = True) -> Pat
                 f.rmdir()
         except OSError:
             pass
-    if debug_mode:
-        enable_debug_mode()
-    return dest
 
 
 def _manifest_version(folder: Path) -> str | None:
@@ -157,6 +186,17 @@ def ensure_installed(dest_root: Path | None = None) -> str | None:
     except Exception:  # noqa: BLE001
         pass
     return None
+
+
+def premiere_installed() -> bool:
+    """Há algum Premiere Pro instalado neste Mac/PC?"""
+    if sys.platform == "darwin":
+        roots = [Path("/Applications"), Path.home() / "Applications"]
+        return any(any(r.glob("Adobe Premiere Pro*")) for r in roots if r.is_dir())
+    if sys.platform == "win32":
+        base = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Adobe"
+        return base.is_dir() and any(base.glob("Adobe Premiere Pro*"))
+    return False
 
 
 def uninstall_panel(dest_root: Path | None = None) -> bool:
