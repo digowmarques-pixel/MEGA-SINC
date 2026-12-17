@@ -258,9 +258,21 @@ def run_sync(args) -> int:
                     "message": c.message, "synced": c.is_synced, "estimated": c.estimated,
                     "position": round(c.placement() - base, 6) if c.is_synced else None,
                     "duration": round(c.duration, 6), "has_video": bool(c.has_video),
-                    "confidence": round(c.confidence, 1)}
+                    "confidence": round(c.confidence, 1), "audio_tracks": _premiere_audio_tracks(c)}
                    for t in project.tracks for c in t.clips]})
     return 0 if rep.synced > 0 else 1
+
+
+def _premiere_audio_tracks(c) -> int:
+    """Quantas trilhas de áudio o clipe ocupa no Premiere com o mapeamento padrão ("usar
+    arquivo"): uma por trilha de áudio do arquivo, ou, numa trilha só com mais de 2 canais,
+    uma por canal. Só é usado se o painel não conseguir perguntar ao próprio Premiere."""
+    info = getattr(c, "info", None)
+    if info is None or not info.has_audio:
+        return 0
+    if info.audio_streams > 1:
+        return info.audio_streams
+    return info.audio_channels if info.audio_channels > 2 else 1
 
 
 def _low_priority(background: bool = False) -> None:

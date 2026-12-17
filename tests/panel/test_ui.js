@@ -48,6 +48,12 @@ function bootstrap(cfg) {
                             named: true, appVersion: "25.1" }, window.__cfg.applyResult || {});
     } else if (name === "openSequenceById") { out = { ok: true, sequence: "Show" }; }
     else if (name === "importSequence") { out = { ok: true, sequence: "Mega Sinc", sequenceId: "s9" }; }
+    else if (name === "getSelection") { out = { ok: true, items: window.__cfg.selection || [], selected: 1 }; }
+    else if (name === "selectionStamp") { out = { ok: true, stamp: "sel1" }; }
+    else if (name === "createSequenceFor") {
+      entry.ids = JSON.parse(JSON.parse(/^MegaSinc\.createSequenceFor\(("(?:[^"\\]|\\.)*")/.exec(script)[1]));
+      out = window.__cfg.createResult || { ok: true, sequence: "Mega Sinc", sequenceId: "s7", fps: 25 };
+    }
     else { out = { ok: true, items: [], stamp: "" }; }
     calls.push(entry);
     setTimeout(() => cb(JSON.stringify(out)), delay);
@@ -196,6 +202,49 @@ none.clips.forEach((c) => { c.synced = false; c.status = "não sincronizado"; c.
     assert.deepStrictEqual(t.errors, []);
     await t.ctx.close();
     console.log("ok: nada sincronizou -> aviso com o motivo e sequência intacta");
+  }
+
+  // ---- 3b) modo Projeto: sequência nova com os clipes do projeto, sem importar cópias
+  {
+    const selection = [{ name: "A001.mov", path: A, nodeId: "n1", bin: "CAM A", ach: 4 },
+                       { name: "B001.mov", path: B, nodeId: "n2", bin: "CAM B", ach: -1 },
+                       { name: "R001.wav", path: R, nodeId: "n3", bin: "REC", ach: 1 }];
+    const res = JSON.parse(JSON.stringify(result));
+    res.clips[1].audio_tracks = 4;                 // o Premiere não informou: usa o que o motor leu
+    const t = await open({ selection, result: res, store: { auto: "0" } });
+    await t.page.click("#tabProject");
+    await t.page.click("#btnSync");
+    await t.page.waitForSelector("#viewReport:not(.hidden)");
+    assert.strictEqual((await t.calls("c.host === 'importSequence'")).length, 0, "nada é importado");
+    const cr = await t.calls("c.host === 'createSequenceFor'");
+    assert.strictEqual(cr.length, 1);
+    assert.strictEqual(cr[0].ids[0], "n1", "a sequência nasce com as configurações da 1ª câmera");
+    const ap = await t.calls("c.host === 'applyTimeline'");
+    assert.strictEqual(ap.length, 1);
+    assert.strictEqual(ap[0].backup, false, "sequência nova: não precisa de cópia (original)");
+    const byId = {};
+    ap[0].plan.items.forEach((r) => { byId[r.nodeId] = r; });
+    assert.deepStrictEqual([byId.n1.ach, byId.n2.ach, byId.n3.ach], [4, 4, 1]);
+    assert.strictEqual(byId.n2.atrack, 4, "o áudio da CAM B começa depois dos 4 canais da CAM A");
+    assert.strictEqual(byId.n3.atrack, 8, "o gravador vem depois das duas câmeras");
+    assert(await visible(t.page, "liveBox"), "ajustes ao vivo também no modo Projeto");
+    await t.page.selectOption("#gaps", "real");
+    await t.page.waitForFunction(() => window.__calls.filter((c) => c.host === "applyTimeline").length === 2);
+    assert.deepStrictEqual(t.errors, []);
+    await t.ctx.close();
+
+    // Premiere sem a função: volta para o XML e avisa das cópias
+    const f = await open({ selection, result: res, store: { auto: "0" },
+                           createResult: { ok: false, unsupported: true, error: "sem suporte" } });
+    await f.page.click("#tabProject");
+    await f.page.click("#btnSync");
+    await f.page.waitForSelector("#viewReport:not(.hidden)");
+    assert.strictEqual((await f.calls("c.host === 'importSequence'")).length, 1);
+    assert(/cópias dos clipes/.test(await text(f.page, "notes")), "avisa das cópias");
+    assert(!(await visible(f.page, "liveBox")));
+    assert.deepStrictEqual(f.errors, []);
+    await f.ctx.close();
+    console.log("ok: modo Projeto sem importar cópias (e aviso quando o Premiere não deixa)");
   }
 
   // ---- 4) app mais antigo que o painel: aviso e sem escuta em segundo plano

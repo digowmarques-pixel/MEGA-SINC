@@ -63,7 +63,14 @@ MegaSinc._collect = function (item, binName, out, seen) {
     try { path = item.getMediaPath(); } catch (e2) { path = ""; }
     if (!path || seen[path]) { return; }
     seen[path] = true;
-    out.push({ name: item.name, path: path, nodeId: item.nodeId, bin: binName || "" });
+    /* quantas trilhas de áudio o clipe ocupa ao ser colocado numa sequência (ex.: câmera
+       com 4 canais = 4); -1 = o Premiere não informou */
+    var ach = -1;
+    try {
+        var map = item.getAudioChannelMapping();
+        if (map && typeof map.audioClipsNumber === "number") { ach = map.audioClipsNumber; }
+    } catch (e3) { ach = -1; }
+    out.push({ name: item.name, path: path, nodeId: item.nodeId, bin: binName || "", ach: ach });
 };
 
 /* Itens selecionados no painel Projeto (clipes ou bins). */
@@ -88,7 +95,48 @@ MegaSinc._findBin = function (parent, name) {
     return null;
 };
 
-/* Importa o XML gerado pelo motor, renomeia e abre a sequência criada. */
+/* Modo Projeto: cria uma sequência NOVA com os clipes que já estão no projeto — nada é
+   importado, então o projeto não ganha cópias dos arquivos (o XML importado criava um
+   clipe novo para cada arquivo). As configurações da sequência vêm do 1º clipe da lista
+   (createNewSequenceFromClips, API oficial). Os clipes são posicionados depois, por
+   applyTimeline, como no modo Timeline. */
+MegaSinc.createSequenceFor = function (nodeIdsJson, seqName, binName) {
+    try {
+        var proj = app.project;
+        if (!proj || typeof proj.createNewSequenceFromClips !== "function") {
+            return MegaSinc.json({ ok: false, unsupported: true,
+                                   error: "Este Premiere não cria sequências pelo painel." });
+        }
+        var ids = eval("(" + nodeIdsJson + ")");
+        var items = {}, i;
+        MegaSinc._indexItems(proj.rootItem, items);
+        var first = null;
+        for (i = 0; i < ids.length && !first; i++) { if (items[ids[i]]) { first = items[ids[i]]; } }
+        if (!first) { return MegaSinc.fail("Os clipes selecionados não estão mais no projeto."); }
+        var bin = MegaSinc._findBin(proj.rootItem, binName);
+        if (!bin) {
+            try { proj.rootItem.createBin(binName); } catch (eb) {}
+            bin = MegaSinc._findBin(proj.rootItem, binName);
+        }
+        var before = {};
+        for (i = 0; i < proj.sequences.numSequences; i++) { before[proj.sequences[i].sequenceID] = true; }
+        var seq = proj.createNewSequenceFromClips(seqName, [first], bin || proj.rootItem);
+        if (!seq || !seq.sequenceID) {
+            seq = null;
+            for (i = 0; i < proj.sequences.numSequences; i++) {
+                if (!before[proj.sequences[i].sequenceID]) { seq = proj.sequences[i]; }
+            }
+        }
+        if (!seq) { return MegaSinc.json({ ok: false, unsupported: true,
+                                           error: "O Premiere não criou a sequência." }); }
+        try { if (seq.name !== seqName) { seq.name = seqName; } } catch (en) {}
+        proj.openSequence(seq.sequenceID);
+        return MegaSinc.ok({ sequence: seq.name, sequenceId: seq.sequenceID, fps: MegaSinc._fps(seq) });
+    } catch (e) { return MegaSinc.json({ ok: false, unsupported: true, error: String(e) }); }
+};
+
+/* Importa o XML gerado pelo motor, renomeia e abre a sequência criada. Só é usado se o
+   Premiere não criar a sequência pelo painel (cria cópias dos clipes no projeto). */
 MegaSinc.importSequence = function (xmlPath, seqName, binName) {
     try {
         var proj = app.project;

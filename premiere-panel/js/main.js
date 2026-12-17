@@ -249,6 +249,10 @@
     plan.cameraAudio = $("camAudio").value;
     plan.trimAudio = $("trimAudio").value === "1";
     plan.cameraChannels = +$("camChannels").value || 0;
+    // modo Projeto com a opção desligada: os não sincronizados ficam fora da sequência nova
+    if (state.mode === "project" && store.get("unsynced", "1") !== "1") {
+      plan.items = plan.items.filter(function (r) { return !r.unsynced; });
+    }
     return plan;
   }
 
@@ -270,6 +274,7 @@
     if (state.bgJob) { state.bgJob.cancel(); state.bgJob = null; }
     $("errorBox").classList.add("hidden");
     var t0 = Date.now();
+    state.planned = false;
     readSource().then(function (items) {
       if (!items.length) {
         throw new Error(state.mode === "timeline" ? "A sequência aberta não tem clipes."
@@ -328,18 +333,56 @@
           ((wantBackup || mustBackup) ? "true" : "false") + "," + (mustBackup ? "true" : "false") +
           ")").then(function (r) {
           if (!r.ok) { throw new Error(r.error); }
+          state.planned = true;
           state.syncedId = r.sequenceId || "";
           state.backupId = r.backupId || "";
           renderReport(res, r, (Date.now() - t0) / 1000);
         });
       }
+      // Modo Projeto: sequência nova com os clipes que JÁ estão no projeto (nada é
+      // importado: importar o XML criava cópias de todos os arquivos no projeto).
       setProgress(1, "Criando a sequência no Premiere…");
-      return host("MegaSinc.importSequence(" + q(res.xml) + "," + q($("seqName").value || "Mega Sinc") +
-        "," + q("Mega Sinc") + ")").then(function (imp) {
-        if (!imp.ok) { throw new Error(imp.error); }
-        state.syncedId = imp.sequenceId || "";
-        state.backupId = "";
-        renderReport(res, imp, (Date.now() - t0) / 1000);
+      var seqName = $("seqName").value || "Mega Sinc";
+      var known = {};
+      (res.clips || []).forEach(function (c) { known[Engine.keyOf(c.path)] = c; });
+      state.resultItems.forEach(function (it) {
+        // trilhas de áudio que o clipe ocupa: o Premiere informa; senão, o padrão do arquivo
+        if (!(it.ach >= 0)) {
+          var c = known[Engine.keyOf(it.path)];
+          it.ach = c && c.audio_tracks !== undefined ? c.audio_tracks : 1;
+        }
+      });
+      // a sequência nasce com as configurações do 1º clipe de câmera sincronizado
+      var firstIds = [], seen = {};
+      (res.timeline || []).filter(function (t) { return t.has_video; })
+        .concat(res.timeline || []).forEach(function (t) {
+          var it = state.resultItems.filter(function (x) { return Engine.keyOf(x.path) === Engine.keyOf(t.path); })[0];
+          if (it && !seen[it.nodeId]) { seen[it.nodeId] = true; firstIds.push(it.nodeId); }
+        });
+      return host("MegaSinc.createSequenceFor(" + q(JSON.stringify(firstIds)) + "," + q(seqName) +
+        "," + q("Mega Sinc") + ")").then(function (cr) {
+        if (!cr.ok && cr.unsupported) {
+          // Premiere sem a função: jeito antigo (o XML cria cópias dos clipes no projeto)
+          return host("MegaSinc.importSequence(" + q(res.xml) + "," + q(seqName) +
+            "," + q("Mega Sinc") + ")").then(function (imp) {
+            if (!imp.ok) { throw new Error(imp.error); }
+            state.syncedId = imp.sequenceId || "";
+            state.backupId = "";
+            state.planned = false;
+            imp.importedCopies = true;
+            renderReport(res, imp, (Date.now() - t0) / 1000);
+          });
+        }
+        if (!cr.ok) { throw new Error(cr.error); }
+        state.runInfo.fps = cr.fps || 0;
+        state.plan = planFor(res, state.resultItems);
+        return host("MegaSinc.applyTimeline(" + q(JSON.stringify(state.plan)) + ",false,false)").then(function (r) {
+          if (!r.ok) { throw new Error(r.error); }
+          state.syncedId = r.sequenceId || cr.sequenceId || "";
+          state.backupId = "";
+          state.planned = true;
+          renderReport(res, r, (Date.now() - t0) / 1000);
+        });
       });
     }).catch(function (e) {
       showError(e.message || String(e));
@@ -370,7 +413,7 @@
     if (bad.length) {
       s.className = "summary fail";
       s.textContent = "✖ " + bad.length + " clipe(s) não sincronizado(s) — " +
-        (state.mode === "timeline" ? "estão no fim de “" + name + "”, com ✖" : "sequência “" + name + "”");
+        (state.planned ? "estão no fim de “" + name + "”, com ✖" : "sequência “" + name + "”");
     } else {
       s.className = "summary ok";
       s.textContent = "✔ Tudo sincronizado em “" + name + "”" +
@@ -400,7 +443,8 @@
     $("btnShowOriginal").classList.remove("active");
     $("multicamMsg").classList.add("hidden");
     $("liveStatus").textContent = "";
-    if (state.mode === "timeline") { renderDevices(); }
+    $("liveBox").classList.toggle("hidden", !state.planned);    // ajustes ao vivo: sequência montada pelo painel
+    if (state.planned) { renderDevices(); }
     show("viewReport");
   }
 
@@ -409,6 +453,11 @@
     var info = state.mode === "timeline" ? (state.runInfo || {}) : {};
     var notes = [];
     var orig = imp.backup ? "“" + imp.backup + "”" : "a cópia (original)";
+    if (imp.importedCopies) {
+      notes.push(["bad", "Este Premiere não deixou o painel montar a sequência com os clipes do " +
+        "projeto, então ela foi importada de um XML: o Premiere criou cópias dos clipes na pasta " +
+        "“Mega Sinc”. Se não quiser as cópias, apague essa pasta depois de conferir."]);
+    }
     if (imp.lost > 0) {
       notes.push(["bad", "O Premiere removeu " + imp.lost + " clipe(s) ao limpar as trilhas vazias. " +
         "Desfaça (Ctrl+Z) ou use " + orig + " e sincronize de novo."]);
@@ -527,7 +576,7 @@
 
   /* reaplica o plano na sequência sincronizada (ajustes ao vivo) */
   function reapply() {
-    if (!state.result || state.mode !== "timeline") { return; }
+    if (!state.result || !state.planned) { return; }
     // ajuste pedido enquanto outro ainda está sendo aplicado: fica na fila (antes era
     // ignorado e a tela mostrava uma opção que a sequência não tinha)
     if (state.applying) { state.pendingReapply = true; return; }

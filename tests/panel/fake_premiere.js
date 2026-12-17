@@ -30,6 +30,11 @@ function makePremiere(files, opts) {
       // marcas de entrada/saída do Source Monitor (null = sem marca)
       inMark: spec.inMark !== undefined ? spec.inMark : null,
       outMark: spec.outMark !== undefined ? spec.outMark : null,
+      // trilhas de áudio que o clipe ocupa numa sequência (como o Premiere informa)
+      getAudioChannelMapping() {
+        if (opts.noChannelMapping) { throw new Error("getAudioChannelMapping indisponível"); }
+        return { audioClipsNumber: this.channels, audioChannelsType: 3 };
+      },
       getInPoint() { return { seconds: this.inMark === null ? 0 : this.inMark }; },
       getOutPoint() { return { seconds: this.outMark === null ? this.duration : this.outMark }; },
       clearInPoint() { if (!spec.stubbornMarks) { this.inMark = null; } return 0; },
@@ -97,26 +102,30 @@ function makePremiere(files, opts) {
     return track;
   }
 
-  const seq = { name: opts.name || "Carnatal", videoTracksArr: [], audioTracksArr: [], cloned: false };
-  seq.videoTracks = collection(seq.videoTracksArr);
-  seq.audioTracks = collection(seq.audioTracksArr);
-  seq.sequenceID = "s1";
-  seq.timebase = String(Math.round(TICKS / fps));
-  seq.zeroPoint = String(Math.round((opts.zeroFrames || 0) * TICKS / fps));
-  seq.videoDisplayFormat = opts.displayFormat || 101;
-  seq.playhead = 0;
-  seq.getPlayerPosition = () => ({ seconds: seq.playhead });
-  seq.getSettings = () => ({ videoFrameRate: { seconds: 1 / fps }, videoDisplayFormat: seq.videoDisplayFormat });
-  seq.videoTracksArr.push(makeTrack("V", seq));
-  for (let i = 0; i < 4; i++) { seq.audioTracksArr.push(makeTrack("A", seq)); }
+  function makeSeq(id, name, nAudio) {
+    const sq = { name, videoTracksArr: [], audioTracksArr: [], cloned: false };
+    sq.videoTracks = collection(sq.videoTracksArr);
+    sq.audioTracks = collection(sq.audioTracksArr);
+    sq.sequenceID = id;
+    sq.timebase = String(Math.round(TICKS / fps));
+    sq.zeroPoint = String(Math.round((opts.zeroFrames || 0) * TICKS / fps));
+    sq.videoDisplayFormat = opts.displayFormat || 101;
+    sq.playhead = 0;
+    sq.getPlayerPosition = () => ({ seconds: sq.playhead });
+    sq.getSettings = () => ({ videoFrameRate: { seconds: 1 / fps }, videoDisplayFormat: sq.videoDisplayFormat });
+    sq.videoTracksArr.push(makeTrack("V", sq));
+    for (let i = 0; i < nAudio; i++) { sq.audioTracksArr.push(makeTrack("A", sq)); }
+    sq.markers = {
+      list: [],
+      createMarker(t) { const m = { t, name: "", setColorByIndex() {} }; this.list.push(m); return m; },
+      getFirstMarker() { return this.list[0]; },
+      getNextMarker(m) { return this.list[this.list.indexOf(m) + 1]; },
+      deleteMarker(m) { this.list.splice(this.list.indexOf(m), 1); },
+    };
+    return sq;
+  }
+  const seq = makeSeq("s1", opts.name || "Carnatal", 4);
   const sequences = [seq];
-  seq.markers = {
-    list: [],
-    createMarker(t) { const m = { t, name: "", setColorByIndex() {} }; this.list.push(m); return m; },
-    getFirstMarker() { return this.list[0]; },
-    getNextMarker(m) { return this.list[this.list.indexOf(m) + 1]; },
-    deleteMarker(m) { this.list.splice(this.list.indexOf(m), 1); },
-  };
 
   const rootKids = projectItems.slice();
   const root = { type: 3, name: "root", children: collection(rootKids),
@@ -130,13 +139,32 @@ function makePremiere(files, opts) {
         this.opened = id;
         this.activeSequence = sequences.find((x) => x.sequenceID === id) || this.activeSequence;
       },
-      createNewSequenceFromClips(name, its) {
-        const nested = { setMulticam(v) { this.mc = v; } };
-        const ns = { sequenceID: "s3", name, nestedOf: its[0],
-                     videoTracks: collection([{ clips: collection([nested]) }]) };
+      // como no Premiere: sequência com as configurações do 1º clipe, que já entra nela
+      createNewSequenceFromClips(name, its, bin) {
+        P.createdFromClips = (P.createdFromClips || 0) + 1;
+        const first = its[0];
+        const nested = !first.getMediaPath;                       // uma sequência (multicâmera)
+        const ns = makeSeq("s" + (sequences.length + 1), name, nested ? 2 : Math.max(2, first.channels));
+        ns.nestedOf = first; ns.bin = bin ? bin.name : "root";
+        ns.projectItem = { getBin: () => bin || root, moveBin(b) { ns.bin = b.name; } };
+        if (nested) {
+          ns.videoTracksArr[0].items.push(trackItem(ns.videoTracksArr[0], first, 0, 60,
+            { setMulticam(v) { this.mc = v; } }));
+        } else if (first.isVideo) { ns.videoTracksArr[0].overwriteClip(first, 0); }
+        else { ns.audioTracksArr[0].overwriteClip(first, 0); }
         sequences.push(ns); this.multicam = ns; return ns;
+      },
+      // importar arquivos (XML): o Premiere cria um clipe NOVO para cada arquivo citado
+      importFiles(paths, quiet, bin) {
+        P.importedFiles = (P.importedFiles || []).concat(paths);
+        if (opts.importMakesSequence !== false) {
+          const ns = makeSeq("s" + (sequences.length + 1), "importada", 2);
+          sequences.push(ns);
+        }
+        return true;
       } },
   };
+  if (opts.noCreateFromClips) { delete app.project.createNewSequenceFromClips; }
   seq.clone = () => {
     seq.cloned = (seq.cloned || 0) + 1;
     const c = { sequenceID: "s" + (sequences.length + 1), name: "Cópia de " + seq.name,

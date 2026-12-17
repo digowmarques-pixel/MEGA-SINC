@@ -91,7 +91,8 @@ O painel ainda precisa do app Mega Sinc em Aplicativos para sincronizar.
    reorganizada: uma trilha por câmera/gravador (câmeras com vários canais ganham um bloco
    de trilhas de áudio), tudo sincronizado; os que não sincronizarem vão para o fim com ✖ e
    um marcador vermelho. **Projeto**: selecione clipes/bins no painel Projeto e o painel cria
-   uma sequência nova.
+   uma sequência nova com esses mesmos clipes (nada é importado de novo, então o projeto não
+   ganha cópias).
 
 **Análise em segundo plano** — com o painel aberto, o Mega Sinc "ouve" os clipes da sequência
 (ou da seleção) assim que eles aparecem e guarda a análise; quando você clica, a sincronia leva

@@ -225,6 +225,51 @@ const basic = ["/m/CAM A/A001.mov", "/m/CAM B/B001.mov", "/m/REC/R001.wav"];
   console.log("ok: marcas de entrada/saída limpas, clipe cortado avisado, cópia nova quando há o que perder");
 }
 
+// ---------------------------------------------------------------- 8b) modo Projeto: nada é importado de novo
+{
+  const P = makePremiere(basic);
+  P.app.getCurrentProjectViewSelection = () => P.projectItems;
+  const kidsBefore = P.app.project.rootItem.children.numItems;
+  const sel = P.call("MegaSinc.getSelection()");
+  assert.deepStrictEqual(sel.items.map((i) => i.ach), [4, 4, 1], "trilhas de áudio informadas pelo Premiere");
+  const res = fakeResult(basic);
+  setDurations(P, res);
+  const ids = JSON.stringify(["n0", "n1", "n2"]);
+  const cr = P.call("MegaSinc.createSequenceFor(" + JSON.stringify(ids) + ", \"Show sincronizado\", \"Mega Sinc\")");
+  assert(cr.ok, cr.error);
+  assert.strictEqual(cr.fps, 25);
+  const ns = P.sequences.find((x) => x.sequenceID === cr.sequenceId);
+  assert(ns && ns.name === "Show sincronizado" && ns.bin === "Mega Sinc", "sequência nova na pasta Mega Sinc");
+  assert.strictEqual(P.app.project.activeSequence, ns, "a sequência nova fica aberta");
+  const plan = Engine.buildTimelinePlan(res, sel.items, null, { fps: cr.fps });
+  P.collisions = 0;
+  const r = P.apply(plan, false, false);
+  assert(r.ok, r.error);
+  assert.strictEqual(r.sequenceId, cr.sequenceId);
+  assert.deepStrictEqual(r.failed, []);
+  assert.strictEqual(P.collisions, 0, "nenhum clipe por cima de outro");
+  const items = ns.videoTracksArr.concat(ns.audioTracksArr).reduce((a, tr) => a.concat(tr.items), []);
+  for (const pi of P.projectItems) {
+    assert(items.some((it) => it.projectItem === pi), pi.name + " não entrou na sequência nova");
+  }
+  const vA = ns.videoTracksArr.reduce((a, tr) => a.concat(tr.items), []).find((it) => it.projectItem.name === "A001.mov");
+  const vB = ns.videoTracksArr.reduce((a, tr) => a.concat(tr.items), []).find((it) => it.projectItem.name === "B001.mov");
+  assert(Math.abs((vB.start.seconds - vA.start.seconds) - 90) < 0.05, "sincronia mantida (B 90 s depois de A)");
+  // o projeto não ganhou clipes: só a pasta "Mega Sinc"
+  assert.strictEqual(P.importedFiles, undefined, "nada foi importado");
+  assert.strictEqual(P.app.project.rootItem.children.numItems, kidsBefore + 1);
+  assert.strictEqual(P.seq.videoTracksArr.reduce((n, tr) => n + tr.items.length, 0), 0, "sequência aberta antes intacta");
+  // Premiere sem a função: o painel volta para o XML (avisando das cópias)
+  const Q = makePremiere(basic, { noCreateFromClips: true });
+  const cq = Q.call("MegaSinc.createSequenceFor(" + JSON.stringify(ids) + ", \"x\", \"Mega Sinc\")");
+  assert(!cq.ok && cq.unsupported, JSON.stringify(cq));
+  // Premiere que não informa os canais: -1 (o painel usa o que o motor leu do arquivo)
+  const R = makePremiere(basic, { noChannelMapping: true });
+  R.app.getCurrentProjectViewSelection = () => R.projectItems;
+  assert.deepStrictEqual(R.call("MegaSinc.getSelection()").items.map((i) => i.ach), [-1, -1, -1]);
+  console.log("ok: modo Projeto monta a sequência com os clipes do projeto, sem importar cópias");
+}
+
 // ---------------------------------------------------------------- 9) ponta a ponta: offline e extensão desconhecida
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "megasinc-rev-"));
 const odd = path.join(tmp, "CAMB_9999.xyz");

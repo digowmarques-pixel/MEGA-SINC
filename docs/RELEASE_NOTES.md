@@ -1,4 +1,4 @@
-## Mega Sinc 1.8.3
+## Mega Sinc 1.8.4
 
 Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 
@@ -7,13 +7,20 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 |---|---|
 | `MegaSinc-macOS-arm64.dmg` | Mac M1, M2, M3, M4 |
 | `MegaSinc-macOS-x86_64.dmg` | Mac Intel |
-| `MegaSinc-Setup-1.8.3.exe` | Windows (instalador) |
+| `MegaSinc-Setup-1.8.4.exe` | Windows (instalador) |
 | `MegaSinc-Windows-x64-portable.zip` | Windows (sem instalar) |
-| `MegaSinc-Premiere-Panel-1.8.3.zip` | Painel do Premiere (instalação manual) |
+| `MegaSinc-Premiere-Panel-1.8.4.zip` | Painel do Premiere (instalação manual) |
 
 ### Primeira abertura
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
+
+### Modo Projeto sem arquivos duplicados — 1.8.4
+- **Antes:** no modo Projeto, o painel montava a sequência importando um XML, e o Premiere criava uma **cópia de cada clipe** no projeto (na pasta "Mega Sinc"), mesmo os que já estavam lá.
+- **Agora:** a sequência nova é criada com os clipes que **já estão no projeto**, sem importar nada, do mesmo jeito que o modo Timeline faz. Ela nasce com as configurações da primeira câmera e fica na pasta "Mega Sinc".
+- O modo Projeto ganhou os **ajustes ao vivo** do modo Timeline: áudio das câmeras, canais, corte ao vídeo, espaços vazios, ordem e cores das trilhas.
+- Só num Premiere que não tenha essa função o painel volta ao XML, e avisa no relatório que foram criadas cópias.
+- As cópias criadas por versões anteriores continuam no projeto e são usadas pelas sequências sincronizadas naquela época. Só apague a pasta depois de sincronizar de novo com a 1.8.4, se não precisar mais dessas sequências.
 
 ### Sincronizar mais rápido com mídia em servidor — 1.8.3
 **Por que ficava lento (ex.: "lendo 2,5 MB/s da rede" numa rede gigabit):** em MOV, MP4 e MXF o Mega Sinc lê só o áudio, pulando o vídeo. Mas o áudio fica picotado no arquivo: o ffmpeg lê 32 kB, pula uns 200 kB, lê mais 32 kB… cerca de 1.800 pedidos pequenos por minuto de gravação. Servidor com HD mecânico, ainda mais com 8 arquivos sendo lidos ao mesmo tempo, gasta quase todo o tempo mexendo a cabeça do disco, e a leitura cai para poucos MB/s.
