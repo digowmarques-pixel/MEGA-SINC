@@ -357,14 +357,14 @@ def test_ritmo_cai_quando_a_origem_nao_acompanha(tmp_path, monkeypatch):
 
 def _slow_ffmpeg(tmp_path, readrate):
     """Um "ffmpeg" que entrega o arquivo devagar (como um servidor no limite) e anota cada
-    extração que fez."""
+    extração que fez. A cópia local do modo contínuo (.orig.part) é lida na velocidade normal."""
     real = M.require_ffmpeg()
     log = tmp_path / "ffmpeg-chamadas.txt"
     fake = tmp_path / "ffmpeg-lento"
     fake.write_text(f"""#!{sys.executable}
 import os, sys
 args = sys.argv[1:]
-if "-i" in args and "-progress" in args:
+if "-i" in args and "-progress" in args and not args[args.index("-i") + 1].endswith(".orig.part"):
     i = args.index("-i")
     args[i:i] = ["-readrate", "{readrate}"]
     with open({str(log)!r}, "a") as f:
@@ -505,7 +505,8 @@ def test_leitura_somada_com_dois_arquivos(monkeypatch):
     assert M.reading_text() == "lendo 100,0 MB/s"
     M.note_read(a, 30_000_000, 10, 12.0, 13.0)                    # depois, sozinho
     assert M.recent_read_rate(last=1)[0] == pytest.approx(30e6)
-    assert M.recent_read_rate()[0] == pytest.approx((100e6 + 100e6 + 30e6) / 3)
+    # o intervalo parado (11 s a 12 s) não conta: 130 MB em 2 s de leitura
+    assert M.recent_read_rate()[0] == pytest.approx(130e6 / 2.0)
 
     errors = []
 
@@ -744,3 +745,99 @@ def test_painel_sem_modo_de_extensoes_avisa(tmp_path, monkeypatch):
         PI.install_panel(tmp_path)
     assert "PlayerDebugMode" in str(e.value) and "defaults write" in str(e.value)
     assert (tmp_path / PI.BUNDLE_ID / "CSXS" / "manifest.xml").is_file()      # arquivos copiados
+
+
+# ------------------------------------------------------------------ leitura contínua (servidor lento com saltos)
+def _video_clip(path, seconds=20):
+    subprocess.run([M.require_ffmpeg(), "-v", "error", "-f", "lavfi", "-i", f"testsrc=size=320x180:rate=25:d={seconds}",
+                    "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}", "-shortest",
+                    "-c:v", "mpeg4", "-q:v", "2", "-c:a", "pcm_s16le", "-ac", "2", "-y", str(path)], check=True)
+    return M.probe(str(path))
+
+
+@pytest.fixture
+def modos(monkeypatch, tmp_path):
+    from collections import deque
+    monkeypatch.setattr(M, "READ_STATS", {})
+    monkeypatch.setattr(M, "PACE", {})
+    monkeypatch.setattr(M, "ROOT_MODES", {})
+    monkeypatch.setattr(M, "READ_LOG", deque(maxlen=16))
+    monkeypatch.setattr(M, "_read_stats_file", None)
+    monkeypatch.delenv("MEGASINC_READ_MODE", raising=False)
+    M.load_read_stats(tmp_path / "leitura-medida.json")
+    return tmp_path
+
+
+def test_escolhe_o_jeito_de_ler_pelo_que_mediu(modos, monkeypatch):
+    """Servidor que sofre com leituras pequenas e espalhadas (HD mecânico): lê o arquivo
+    inteiro em sequência. Disco local, MTS e servidor rápido: continua lendo com saltos."""
+    mov = MediaInfo(path=r"\\nas\job\CAM 01\P1159530.MOV", duration=120.0, has_video=True, has_audio=True,
+                    audio_channels=4, format_name="mov,mp4,m4a,3gp,3g2,mj2", video_codec="h264")
+    local = MediaInfo(**{**mov.__dict__, "path": "/tmp/P1159530.MOV"})
+    mts = MediaInfo(**{**mov.__dict__, "path": r"\\nas\job\00001.MTS", "format_name": "mpegts"})
+    other = MediaInfo(**{**mov.__dict__, "path": r"\\ssd\job\A001.MOV"})
+    assert M.read_mode(mov) == "seek"                                 # ainda sem medida
+    M.note_mode(mov, "seek", 2.0, 3.5e6)                              # 3,5 MB/s com saltos
+    assert M.read_mode(mov) == "seq" and M.read_mode(other) == "seek"
+    assert M.read_mode(local) == "seek" and M.read_mode(mts) == "seek"
+    M.note_mode(mov, "seq", 13.0, 88e6)
+    assert M.read_mode(mov) == "seq"
+    M.note_mode(other, "seek", 40.0, 60e6)                            # servidor rápido: fica como está
+    assert M.read_mode(other) == "seek"
+    # contínua pior que saltos (medido): volta para saltos
+    M.note_mode(other, "seq", 10.0, 100e6)
+    assert M.read_mode(other) == "seek"
+    # guardado para a próxima vez, e vale por 14 dias
+    monkeypatch.setattr(M, "ROOT_MODES", {})
+    M.load_read_stats(modos / "leitura-medida.json")
+    assert M.read_mode(mov) == "seq"
+    M.ROOT_MODES["//nas/job"]["t"] -= M.MODES_TTL + 1
+    assert M.read_mode(mov) == "seek"
+    monkeypatch.setenv("MEGASINC_READ_MODE", "seq")
+    assert M.read_mode(local) == "seq"
+
+
+def test_leitura_continua_da_o_mesmo_audio(modos, monkeypatch):
+    clip = _video_clip(modos / "CAM.MOV")
+    a = M.extract_pcm(clip, modos / "a.pcm")
+    monkeypatch.setenv("MEGASINC_READ_MODE", "seq")
+    prog = []
+    b = M.extract_pcm(clip, modos / "b.pcm", progress=prog.append)
+    assert a == b and (modos / "a.pcm").read_bytes() == (modos / "b.pcm").read_bytes()
+    assert M.READ_LOG[-1]["mode"] == "seq" and M.READ_LOG[-1]["bytes"] == os.path.getsize(clip.path)
+    assert prog and prog[-1] == pytest.approx(1.0, abs=0.02) and all(x <= y + 1e-9 for x, y in zip(prog, prog[1:]))
+    assert not list(modos.glob("*.part"))                             # cópia apagada
+    # sem espaço no disco local: lê com saltos, sem erro
+    monkeypatch.setattr(M.shutil, "disk_usage", lambda p: type("U", (), {"free": 10})())
+    assert M.extract_pcm(clip, modos / "c.pcm") == a and M.READ_LOG[-1]["mode"] == "seek"
+
+
+def test_leitura_continua_cancelada_nao_deixa_copia(modos, monkeypatch):
+    import threading
+    clip = _video_clip(modos / "CAM.MOV")
+    monkeypatch.setenv("MEGASINC_READ_MODE", "seq")
+    monkeypatch.setattr(M, "SEQ_BLOCK", 4096)
+    cancel = threading.Event()
+    with pytest.raises(M.Cancelled):
+        M.extract_pcm(clip, modos / "x.pcm", cancel=cancel, progress=lambda f: f > 0.2 and cancel.set())
+    assert not list(modos.glob("*.part")) and not (modos / "x.pcm").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="usa um script no lugar do ffmpeg")
+def test_troca_para_leitura_continua_no_meio(modos, monkeypatch):
+    """1ª vez num servidor e a leitura com saltos está lenta: em poucos segundos recomeça
+    lendo o arquivo inteiro em sequência, e lembra disso para os próximos."""
+    clip = _video_clip(modos / "CAM.MOV", seconds=40)
+    fake, log = _slow_ffmpeg(modos, 4)                    # "servidor" entregando 4x o tempo real
+    monkeypatch.setenv("MEGASINC_FFMPEG", str(fake))
+    monkeypatch.setattr(M, "_tool_cache", {})
+    monkeypatch.setattr(M, "is_network_path", lambda p: True)
+    monkeypatch.setattr(M, "SEEK_PROBE_S", 1.0)
+    monkeypatch.setattr(M, "SEQ_SLOW_SEEK", 1e12)          # qualquer leitura com saltos é "lenta" aqui
+    n = M.extract_pcm(clip, modos / "t.pcm")
+    assert n == pytest.approx(40 * M.ANALYSIS_SR, rel=0.01)
+    assert M.READ_LOG[-1]["mode"] == "seq"
+    m = M.ROOT_MODES[M.storage_root(clip.path)]
+    assert "seek" in m and "seq" in m and M.read_mode(clip) == "seq"
+    assert not list(modos.glob("*.part"))
+    assert json.loads((modos / "leitura-medida.json").read_text(encoding="utf-8"))["modes"]

@@ -106,6 +106,12 @@ tipo de arquivo, e o painel mostra a leitura real ("lendo 35,2 MB/s da rede") en
 enquanto sincroniza. Em MOV, MP4 e MXF só o áudio é lido (o vídeo é pulado); em MTS/AVCHD o
 arquivo precisa ser lido inteiro. Clicar em Sincronizar sempre usa a velocidade total.
 
+**Mídia em servidor** — pular o vídeo significa muitos pedidos pequenos e espalhados (cerca
+de 1.800 por minuto de gravação), e servidor com HD mecânico sofre com isso. O Mega Sinc mede
+a leitura em cada servidor e, se ela estiver lenta, passa a ler o arquivo inteiro em
+sequência (copia para o disco local, analisa e apaga), que nesses servidores é várias vezes
+mais rápido. O painel mostra "(arquivo inteiro, em sequência)" quando está assim.
+
 **Nada some sem aviso** — o painel só recoloca arquivos de áudio/vídeo. Se a sequência tiver
 títulos, gráficos, imagens, sequências aninhadas ou clipes cortados/repetidos, a cópia
 “(original)” é sempre guardada e o relatório diz o que ficou só nela. Mídia offline e

@@ -238,6 +238,16 @@ def main() -> int:
     assert len(read) == 2 and all(e["read_rate"] > 0 for e in read), out[-800:]
     say(f"ok: escuta rápida, dois arquivos ({read[-1]['read_rate'] / 1e6:.0f} MB/s sem limite)")
 
+    # 2c) leitura contínua (servidor lento com saltos): copia, analisa a cópia e apaga
+    seq = ROOT / "escuta" / "CONTINUA_0001.wav"
+    write_wav(seq, bursts(30, 9))
+    code, out, err = run(["prepare", "--machine", str(seq)], env=dict(ENV, MEGASINC_READ_MODE="seq"))
+    res = result_of(out)
+    assert code == 0 and res["prepared"] == 1 and not res["failed"], (out[-500:], err[-500:])
+    left = list((ROOT / "mega_sinc_cache").glob("*.orig.part"))
+    assert not left, f"cópia temporária ficou para trás: {left}"
+    say("ok: leitura contínua (cópia local apagada depois)")
+
     # 3) encerrar no meio: o ffmpeg vai junto e o cache continua utilizável
     long_wav = ROOT / "longo" / (MARK + ".wav")
     rng = np.random.default_rng(3)

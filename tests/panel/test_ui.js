@@ -241,6 +241,11 @@ none.clips.forEach((c) => { c.synced = false; c.status = "não sincronizado"; c.
     assert.strictEqual(await text(t.page, "bgStatus"),
       "Ouvindo em segundo plano… 67% · lendo 3,1 MB/s da rede (ritmo reduzido: o servidor está no limite)");
     if (process.env.MEGASINC_SHOTS) { await t.page.screenshot({ path: process.env.MEGASINC_SHOTS + "/ritmo.png", fullPage: true }); }
+    // servidor lento com saltos: o motor passou a ler o arquivo inteiro em sequência
+    await t.page.evaluate((r) => window.__prepProgress(1, r, { type: "progress", read_bytes: 409000000,
+      read_seconds: 4.6, read_rate: 88400000, network: true, sequential: true }), R);
+    assert.strictEqual(await text(t.page, "bgStatus"),
+      "Ouvindo em segundo plano… 100% · lendo 88,4 MB/s da rede (arquivo inteiro, em sequência)");
     await t.page.evaluate(() => { window.__cfg.pos = 12.5; });          // usuário deu play
     await t.page.waitForFunction(() => window.__calls.some((c) => c.engine === "prepareCancel"), null, { timeout: 9000 });
     assert(/Pausado/.test(await text(t.page, "bgStatus")));

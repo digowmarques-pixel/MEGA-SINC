@@ -1,4 +1,4 @@
-## Mega Sinc 1.8.2
+## Mega Sinc 1.8.3
 
 Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 
@@ -7,13 +7,21 @@ Sincronização automática de múltiplas câmeras e gravadores pelo áudio.
 |---|---|
 | `MegaSinc-macOS-arm64.dmg` | Mac M1, M2, M3, M4 |
 | `MegaSinc-macOS-x86_64.dmg` | Mac Intel |
-| `MegaSinc-Setup-1.8.2.exe` | Windows (instalador) |
+| `MegaSinc-Setup-1.8.3.exe` | Windows (instalador) |
 | `MegaSinc-Windows-x64-portable.zip` | Windows (sem instalar) |
-| `MegaSinc-Premiere-Panel-1.8.2.zip` | Painel do Premiere (instalação manual) |
+| `MegaSinc-Premiere-Panel-1.8.3.zip` | Painel do Premiere (instalação manual) |
 
 ### Primeira abertura
 - **Mac:** abra o `.dmg`, arraste o Mega Sinc para Aplicativos e, na primeira vez, clique com o botão direito no app → **Abrir** → **Abrir**.
 - **Windows:** se o SmartScreen avisar, clique em **Mais informações → Executar assim mesmo**.
+
+### Sincronizar mais rápido com mídia em servidor — 1.8.3
+**Por que ficava lento (ex.: "lendo 2,5 MB/s da rede" numa rede gigabit):** em MOV, MP4 e MXF o Mega Sinc lê só o áudio, pulando o vídeo. Mas o áudio fica picotado no arquivo: o ffmpeg lê 32 kB, pula uns 200 kB, lê mais 32 kB… cerca de 1.800 pedidos pequenos por minuto de gravação. Servidor com HD mecânico, ainda mais com 8 arquivos sendo lidos ao mesmo tempo, gasta quase todo o tempo mexendo a cabeça do disco, e a leitura cai para poucos MB/s.
+- **Leitura contínua:** em servidor que sofre com isso, o Mega Sinc lê o arquivo inteiro em sequência, em blocos de 4 MB (copia para o disco local, analisa a cópia e apaga). Lê mais dados, mas na velocidade cheia da rede.
+- **Escolhe sozinho:** mede os dois jeitos em cada servidor e fica com o mais rápido. Na primeira vez num servidor, se a leitura com saltos estiver lenta, troca em ~3 segundos; depois lembra por 14 dias. Disco local, servidor rápido (SSD) e arquivos MTS continuam como estavam.
+- Num servidor simulado com HD mecânico e rede gigabit, 8 arquivos de câmera: **123 s → 41 s** na primeira vez (de 3,9 MB/s para 88 MB/s), e menos ainda nas seguintes.
+- O painel mostra quando está assim: "lendo 88,4 MB/s da rede (arquivo inteiro, em sequência)".
+- Precisa de espaço livre no disco local do tamanho de até dois arquivos (mais 2 GB de folga); sem espaço, lê do jeito antigo.
 
 ### Painel do Premiere no Mac — 1.8.2
 - **O app pergunta se quer instalar o painel** na primeira vez que abre num Mac com Premiere. Antes, no Mac, o painel só era instalado pelo menu Ajuda, e muita gente não achava.

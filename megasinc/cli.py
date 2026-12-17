@@ -332,6 +332,8 @@ def run_prepare(args) -> int:
                           read_rate=int(rate), network=bool(network))
                 if read.get("paced"):       # a origem não acompanhava: ritmo reduzido sozinho
                     ev["paced"] = True
+                if read.get("mode") == "seq":   # servidor lento com saltos: lê o arquivo inteiro
+                    ev["sequential"] = True
             out(ev)
     with ThreadPoolExecutor(max(1, workers)) as ex:
         list(ex.map(one, files))

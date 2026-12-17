@@ -193,6 +193,7 @@
           reading = " · lendo " + (ev.read_rate / 1e6).toFixed(1).replace(".", ",") +
             " MB/s" + (ev.network ? " da rede" : "") +
             // o servidor/disco não acompanhava o limite: o motor reduziu o ritmo sozinho
+            (ev.sequential ? " (arquivo inteiro, em sequência)" : "") +
             (ev.paced ? " (ritmo reduzido: " + (ev.network ? "o servidor" : "o disco") + " está no limite)" : "");
         }
         setBg("Ouvindo em segundo plano… " + Math.round(f * 100) + "%" + reading, "busy");

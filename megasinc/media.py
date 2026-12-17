@@ -12,7 +12,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dc_replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Optional
@@ -206,6 +206,20 @@ PACE: dict[str, dict] = {}       # {raiz: {"ceil": bytes/s entregues no aperto, 
 PACE_TTL = 300.0
 PACE_SHARE = {"light": 0.3, "normal": 0.5}
 PACE_BOUND = 0.75                # abaixo de 75% da velocidade pedida = origem no limite
+# Jeito de ler arquivos em servidor. Em MOV/MP4/MXF o ffmpeg lê só o áudio, mas em pedidos
+# pequenos e espalhados (32 kB, pula ~200 kB, 32 kB...: ~1.800 pedidos por minuto de
+# gravação). Servidor com HD mecânico, ainda mais com vários arquivos ao mesmo tempo, sofre
+# com isso: a leitura cai para poucos MB/s. Ler o arquivo inteiro em sequência, em blocos
+# grandes, pode ser várias vezes mais rápido mesmo lendo mais. O Mega Sinc mede os dois
+# jeitos em cada servidor e fica com o melhor:
+#   "seek": como sempre (o ffmpeg lê direto do servidor, saltando o vídeo);
+#   "seq":  copia o arquivo em blocos grandes para o disco local e analisa a cópia.
+ROOT_MODES: dict[str, dict] = {}  # {raiz: {"seek": x tempo real, "seek_bps": bytes/s, "seq": x, "t": time}}
+MODES_TTL = 14 * 86400
+SEQ_SLOW_SEEK = 20e6             # leitura com saltos abaixo disso (somando os arquivos): testa a contínua
+SEQ_BLOCK = 4 << 20              # blocos de 4 MB
+SEQ_MIN_FREE = 2e9               # espaço livre que sempre sobra no disco local
+_seq_slots = threading.BoundedSemaphore(2)   # cópias ao mesmo tempo (a rede satura com 1-2)
 # Leitura medida: {assinatura do tipo de arquivo: bytes lidos por segundo de mídia}. O
 # próprio ffmpeg informa quanto leu de cada arquivo; a medida vale para os próximos
 # arquivos do mesmo tipo (mesma câmera) e fica guardada entre sessões.
@@ -213,20 +227,22 @@ READ_STATS: dict[str, dict] = {}     # {"per_s": bytes por segundo de mídia, "f
 READ_LOG: deque = deque(maxlen=16)   # últimas leituras: path, bytes, seeks, start, end, network, rate, parallel
 _read_stats_file: Optional[Path] = None
 _read_lock = threading.Lock()
-_active = {"n": 0, "t": 0.0, "area": 0.0}    # extrações em andamento e a soma de (extrações x segundos)
+_active = {"n": 0, "t": 0.0, "area": 0.0}    # leituras do arquivo original em andamento
+_busy = {"n": 0, "t": 0.0, "area": 0.0}      # extrações em andamento (lendo ou analisando a cópia)
 _active_lock = threading.Lock()
 
 
-def _reads_tick(delta: int, now: Optional[float] = None) -> float:
-    """Marca o início (+1) ou o fim (-1) de uma extração e devolve a "área" acumulada
-    (extrações x segundos). A diferença entre o início e o fim de uma extração, dividida
-    pela duração dela, é quantas extrações rodaram ao mesmo tempo, em média."""
+def _reads_tick(delta: int, now: Optional[float] = None, ctr: Optional[dict] = None) -> float:
+    """Marca o início (+1) ou o fim (-1) de uma leitura e devolve a "área" acumulada
+    (leituras x segundos). A diferença entre o início e o fim de uma leitura, dividida
+    pela duração dela, é quantas rodaram ao mesmo tempo, em média."""
     now = time.monotonic() if now is None else now
+    c = _active if ctr is None else ctr
     with _active_lock:
-        _active["area"] += _active["n"] * max(0.0, now - _active["t"])
-        _active["t"] = now
-        _active["n"] = max(0, _active["n"] + delta)
-        return _active["area"]
+        c["area"] += c["n"] * max(0.0, now - c["t"])
+        c["t"] = now
+        c["n"] = max(0, c["n"] + delta)
+        return c["area"]
 _IDLE_PRIORITY_CLASS = 0x00000040
 
 
@@ -307,8 +323,16 @@ def load_read_stats(path: Path) -> None:
     try:
         data = json.loads(_read_stats_file.read_text(encoding="utf-8"))
         types, paces = data.get("types") or {}, data.get("pace") or {}
+        modes = data.get("modes") or {}
     except (OSError, ValueError, TypeError, AttributeError):
         return
+    for root, v in modes.items():
+        try:
+            if 0 <= time.time() - float(v["t"]) <= MODES_TTL:
+                ROOT_MODES[str(root)] = {k: float(x) for k, x in v.items()
+                                         if k in ("seek", "seek_bps", "seq", "t")}
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
     for key, v in types.items():
         try:
             per_s, frac = float(v["per_s"]), float(v.get("frac", 0.0))
@@ -332,7 +356,8 @@ def _save_read_stats() -> None:
     try:
         tmp = _read_stats_file.with_name(
             f"{_read_stats_file.name}.{os.getpid()}-{threading.get_ident()}.tmp")
-        tmp.write_text(json.dumps({"types": READ_STATS, "pace": PACE}), encoding="utf-8")
+        tmp.write_text(json.dumps({"types": READ_STATS, "pace": PACE, "modes": ROOT_MODES}),
+                       encoding="utf-8")
         replace_file(tmp, _read_stats_file)
     except OSError:
         pass
@@ -366,6 +391,46 @@ def background_limit(info: "MediaInfo") -> tuple[float, bool]:
     return limit, False
 
 
+def _skips_video(info: "MediaInfo") -> bool:
+    fmt = (info.format_name or "").lower().split(",")
+    return info.has_video and any(k in fmt for k in _SKIPS_VIDEO)
+
+
+def read_mode(info: "MediaInfo") -> str:
+    """"seek" (ler direto do servidor, saltando o vídeo) ou "seq" (copiar inteiro em
+    sequência e analisar a cópia), pelo que já foi medido neste servidor."""
+    forced = os.environ.get("MEGASINC_READ_MODE", "").strip().lower()
+    if forced in ("seek", "seq"):
+        return forced
+    if not is_network_path(info.path) or not _skips_video(info):
+        return "seek"           # disco local, ou formato que já é lido inteiro (MTS)
+    m = ROOT_MODES.get(storage_root(info.path)) or {}
+    if not m or not 0 <= time.time() - m.get("t", 0) <= MODES_TTL:
+        return "seek"
+    if "seq" in m and "seek" in m:
+        return "seq" if m["seq"] > m["seek"] else "seek"
+    if "seek" in m and m.get("seek_bps", 1e18) < SEQ_SLOW_SEEK:
+        return "seq"            # leitura com saltos lenta: experimenta a contínua
+    return "seek"
+
+
+def note_mode(info: "MediaInfo", mode: str, speed: float, bps: float) -> None:
+    """Guarda a velocidade (x tempo real, somando os arquivos em paralelo) de um jeito de
+    ler neste servidor. Só vale para leitura sem limite (sincronizar ou escuta rápida)."""
+    if speed <= 0 or info.duration < 2.0 or not is_network_path(info.path) or not _skips_video(info):
+        return
+    root = storage_root(info.path)
+    with _read_lock:
+        m = dict(ROOT_MODES.get(root) or {})
+        old = m.get(mode)
+        m[mode] = speed if not old else 0.6 * old + 0.4 * speed
+        if mode == "seek":
+            m["seek_bps"] = bps if "seek_bps" not in m else 0.6 * m["seek_bps"] + 0.4 * bps
+        m["t"] = time.time()
+        ROOT_MODES[root] = m
+        _save_read_stats()
+
+
 def note_pace(info: "MediaInfo", requested: float, achieved: float, per_s: float,
               min_seconds: float = 0.4) -> bool:
     """Depois de (ou durante) uma extração com limite: `requested` e `achieved` são
@@ -383,14 +448,16 @@ def note_pace(info: "MediaInfo", requested: float, achieved: float, per_s: float
 
 
 def note_read(info: "MediaInfo", bytes_read: int, seeks: int, start: float, end: float,
-              rate: float = 0.0, parallel: float = 1.0, paced: bool = False) -> None:
+              rate: float = 0.0, parallel: float = 1.0, paced: bool = False,
+              learn: bool = True, mode: str = "seek") -> None:
     """Registra a leitura medida de um arquivo (base do limite dos próximos). `start` e
     `end` são instantes de time.monotonic(); `parallel`, quantas extrações rodaram ao
     mesmo tempo, em média, enquanto esta rodava; `paced`, se o ritmo estava reduzido."""
     READ_LOG.append({"path": info.path, "bytes": int(bytes_read), "seeks": int(seeks),
                      "start": float(start), "end": float(end), "parallel": max(1.0, float(parallel)),
-                     "network": is_network_path(info.path), "rate": float(rate), "paced": bool(paced)})
-    if bytes_read <= 0 or info.duration < 2.0:
+                     "network": is_network_path(info.path), "rate": float(rate), "paced": bool(paced),
+                     "mode": mode})
+    if not learn or bytes_read <= 0 or info.duration < 2.0:
         return
     per_s = bytes_read / info.duration
     try:
@@ -408,13 +475,20 @@ def note_read(info: "MediaInfo", bytes_read: int, seeks: int, start: float, end:
 
 
 def recent_read_rate(last: int = 4) -> tuple[float, bool]:
-    """(bytes por segundo, veio da rede?) das últimas leituras. Cada leitura conta pelo seu
-    ritmo vezes quantas rodavam ao mesmo tempo: é o que saiu do disco/servidor de verdade."""
-    reads = [r for r in list(READ_LOG)[-last:] if r["bytes"] > 0 and r["end"] > r["start"]]
+    """(bytes por segundo, veio da rede?) das últimas leituras: o total lido dividido pelo
+    tempo em que havia pelo menos uma leitura acontecendo (leituras ao mesmo tempo somam)."""
+    reads = sorted((r for r in list(READ_LOG)[-last:] if r["bytes"] > 0 and r["end"] > r["start"]),
+                   key=lambda r: r["start"])
     if not reads:
         return 0.0, False
-    rate = sum(r["bytes"] / (r["end"] - r["start"]) * r.get("parallel", 1.0) for r in reads) / len(reads)
-    return rate, any(r["network"] for r in reads)
+    busy, upto = 0.0, None
+    for r in reads:
+        since = r["start"] if upto is None else max(r["start"], upto)
+        busy += max(0.0, r["end"] - since)
+        upto = r["end"] if upto is None else max(upto, r["end"])
+    if busy <= 0:
+        return 0.0, False
+    return sum(r["bytes"] for r in reads) / busy, any(r["network"] for r in reads)
 
 
 def clear_read_log() -> None:
@@ -427,7 +501,10 @@ def reading_text(last: int = 4) -> str:
     rate, network = recent_read_rate(last)
     if rate <= 0:
         return ""
-    return f"lendo {rate / 1e6:.1f} MB/s".replace(".", ",") + (" da rede" if network else "")
+    reads = list(READ_LOG)[-last:]
+    seq = bool(reads) and reads[-1].get("mode") == "seq"
+    return (f"lendo {rate / 1e6:.1f} MB/s".replace(".", ",") + (" da rede" if network else "")
+            + (" (arquivo inteiro, em sequência)" if seq else ""))
 
 
 def read_bytes_per_s(info: "MediaInfo") -> float:
@@ -951,7 +1028,8 @@ def cleanup_cache(cache_dir: Path, max_age_days: float = 7,
         for f in cache_dir.iterdir():
             try:
                 st = f.stat()
-                stale_tmp = f.suffix in (".part", ".tmp") and st.st_mtime < now - 6 * 3600
+                stale_tmp = f.suffix in (".part", ".tmp") and st.st_mtime < now - (
+                    600 if f.name.endswith(".orig.part") else 6 * 3600)   # cópia do modo contínuo: 10 min
                 if st.st_mtime < limit or stale_tmp:
                     f.unlink()
                 elif f.is_file():
@@ -1012,18 +1090,115 @@ _NO_FILTER = re.compile(r"Filter not found|Option not found|No such filter", re.
 REPACE_AFTER = 5.0       # s de extração antes de julgar, no meio do arquivo, se a origem acompanha
 
 
+def _copy_sequential(src: str, dst: Path, cancel: Optional[threading.Event],
+                     progress: Optional[Callable[[float], None]], limit: float, size: int) -> int:
+    """Copia em blocos grandes, em sequência (respeitando `limit` bytes/s se > 0)."""
+    n = 0
+    t0 = time.monotonic()
+    with open(src, "rb") as f, open(dst, "wb") as o:
+        while True:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            b = f.read(SEQ_BLOCK)
+            if not b:
+                break
+            o.write(b)
+            n += len(b)
+            if progress and size > 0:
+                progress(min(1.0, n / size))
+            while limit > 0:
+                ahead = n / limit - (time.monotonic() - t0)
+                if ahead <= 0:
+                    break
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled()
+                time.sleep(min(ahead, 0.25))
+    return n
+
+
+def _extract_sequential(info: MediaInfo, out_path: Path, sr: int,
+                        cancel: Optional[threading.Event],
+                        progress: Optional[Callable[[float], None]],
+                        channel: Optional[int]) -> Optional[int]:
+    """Modo "seq": copia o arquivo inteiro do servidor (blocos de 4 MB, em sequência) para
+    o disco local, analisa a cópia e apaga. None = não deu para usar (falta espaço)."""
+    try:
+        size = os.path.getsize(info.path)
+        free = shutil.disk_usage(out_path.parent).free
+    except OSError:
+        return None
+    if free < size * 1.1 + SEQ_MIN_FREE:
+        return None
+    local = out_path.with_name(f"{out_path.stem}.{os.getpid()}-{threading.get_ident()}.orig.part")
+    limited = BACKGROUND["on"] and not BACKGROUND["unlimited"]
+    limit, paced = background_limit(info) if limited else (0.0, False)
+    _tmp_files.add(str(local))
+    copied = 0
+    t0 = t_copy = t_end = 0.0
+    area0 = area_c = area_end = busy0 = 0.0
+    active = False
+    try:
+        with _seq_slots:            # só conta como "lendo" depois de sair da fila
+            t0 = time.monotonic()
+            area0 = _reads_tick(+1, t0)
+            busy0 = _reads_tick(+1, t0, _busy)
+            active = True
+            try:
+                copied = _copy_sequential(info.path, local, cancel,
+                                          (lambda f: progress(0.85 * f)) if progress else None, limit, size)
+            finally:
+                t_copy = time.monotonic()
+                area_c = _reads_tick(-1, t_copy)        # a partir daqui não lê mais da rede
+        n = extract_pcm(dc_replace(info, path=str(local)), out_path, sr, cancel,
+                        (lambda f: progress(0.85 + 0.15 * f)) if progress else None, channel,
+                        _local=True)
+    finally:
+        if active:
+            t_end = time.monotonic()
+            area_end = _reads_tick(-1, t_end, _busy)
+        _tmp_files.discard(str(local))
+        try:
+            local.unlink(missing_ok=True)
+        except OSError:
+            pass
+    copy_s = max(t_copy - t0, 1e-6)
+    wall = max(t_end - t0, 1e-6)
+    note_read(info, copied, 0, t0, t_copy, 0.0, parallel=max(1.0, (area_c - area0) / copy_s),
+              paced=paced, learn=False, mode="seq")
+    if limited:
+        # o servidor não acompanhou nem a cópia limitada: reduz o ritmo (como no outro modo)
+        got = copied / copy_s if copy_s > 0.4 else 0.0
+        if limit > 0 and 0 < got < PACE_BOUND * limit:
+            with _read_lock:
+                PACE[storage_root(info.path)] = {"ceil": got, "t": time.time()}
+                _save_read_stats()
+    else:
+        par = max(1.0, (area_end - busy0) / wall)
+        note_mode(info, "seq", info.duration / wall * par, copied / wall * par)
+    return n
+
+
+SEEK_PROBE_S = 3.0      # s de leitura com saltos antes de julgar se o servidor aguenta
+
+
 def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
                 cancel: Optional[threading.Event] = None,
                 progress: Optional[Callable[[float], None]] = None,
-                channel: Optional[int] = None, _repaced: bool = False) -> int:
-    """Decodifica o áudio para PCM 16-bit mono em `out_path`. Retorna nº de amostras."""
+                channel: Optional[int] = None, _repaced: bool = False,
+                _local: bool = False, _probed: bool = False) -> int:
+    """Decodifica o áudio para PCM 16-bit mono em `out_path`. Retorna nº de amostras.
+    `_local`: cópia local feita pelo modo contínuo (sem limite e sem medir de novo)."""
+    if not _local and read_mode(info) == "seq":
+        n = _extract_sequential(info, out_path, sr, cancel, progress, channel)
+        if n is not None:
+            return n
     ffmpeg = require_ffmpeg()
     # temporário próprio deste processo/thread: duas análises do mesmo arquivo (painel em
     # segundo plano + sincronização, ou painel + app) nunca escrevem no mesmo lugar
     tmp = out_path.with_name(f"{out_path.stem}.{os.getpid()}-{threading.get_ident()}.part")
     prefix, popen_kw = _background_popen()
     bg_args = _background_args(info)
-    limiter, rate = _limiter(info)
+    limiter, rate = _limiter(info) if not _local else (None, 0.0)
     paced = bool(limiter) and background_limit(info)[1]
     # O ffmpeg roda em modo "verbose": no fim ele informa quantos bytes leu do arquivo. É
     # com essa medida que o limite do segundo plano é ajustado e que o progresso mostra a
@@ -1053,10 +1228,17 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
     t = threading.Thread(target=read_err, daemon=True)
     t.start()
     t_start = time.monotonic()
-    area0 = _reads_tick(+1, t_start)
+    area0 = _reads_tick(+1, t_start) if not _local else 0.0
+    if not _local:
+        _reads_tick(+1, t_start, _busy)
     finished = False
     speed = 0.0                               # velocidade real (x tempo real), dita pelo ffmpeg
     too_slow = False
+    to_seq = False
+    # servidor ainda sem medida: julga a leitura com saltos nos primeiros segundos
+    probe_seek = (not _local and not _probed and not limiter and is_network_path(info.path)
+                  and _skips_video(info) and "seek" not in (ROOT_MODES.get(storage_root(info.path)) or {})
+                  and os.environ.get("MEGASINC_READ_MODE", "").strip().lower() not in ("seek", "seq"))
     try:
         for raw in proc.stdout:
             if cancel is not None and cancel.is_set():
@@ -1079,6 +1261,17 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
                 # arquivo inteiro no limite dela, recomeça já no ritmo reduzido (uma vez só,
                 # e só se ainda falta bastante)
                 spent = time.monotonic() - t_start
+                if probe_seek and speed > 0 and spent >= SEEK_PROBE_S:
+                    probe_seek = False
+                    left = info.duration / speed - spent
+                    # bytes/s somando os arquivos lidos agora
+                    bps = speed * read_bytes_per_s(info) * max(1, _active["n"])
+                    if left >= SEEK_PROBE_S and bps < SEQ_SLOW_SEEK:
+                        note_mode(info, "seek", speed * max(1, _active["n"]), bps)
+                        if read_mode(info) == "seq":
+                            to_seq = True
+                            proc.kill()
+                            break
                 if (limiter and not _repaced and speed > 0 and spent >= REPACE_AFTER
                         and info.duration / speed - spent >= REPACE_AFTER
                         and note_pace(info, rate, speed, read_bytes_per_s(info))):
@@ -1086,13 +1279,15 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
                     proc.kill()
                     break
         proc.wait()
-        finished = not too_slow
+        finished = not (too_slow or to_seq)
     finally:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
         t_end = time.monotonic()
-        area = _reads_tick(-1, t_end) - area0
+        area = (_reads_tick(-1, t_end) - area0) if not _local else 0.0
+        if not _local:
+            _reads_tick(-1, t_end, _busy)
         _untrack_child(proc)
         _tmp_files.discard(str(tmp))
         t.join(timeout=5)
@@ -1106,18 +1301,28 @@ def extract_pcm(info: MediaInfo, out_path: Path, sr: int = ANALYSIS_SR,
         raise Cancelled()
     if too_slow:
         return extract_pcm(info, out_path, sr, cancel, progress, channel, _repaced=True)
+    if to_seq:          # servidor lento com saltos: recomeça lendo o arquivo inteiro em sequência
+        n = _extract_sequential(info, out_path, sr, cancel, progress, channel)
+        if n is not None:
+            return n
+        return extract_pcm(info, out_path, sr, cancel, progress, channel, _probed=True)
     if proc.returncode != 0:
         tmp.unlink(missing_ok=True)
         lines = list(err_tail)
         if limiter and any(_NO_FILTER.search(ln) for ln in lines):
             BACKGROUND["limiter_ok"] = False         # ffmpeg sem o filtro: segue sem limitar a leitura
-            return extract_pcm(info, out_path, sr, cancel, progress, channel)
+            return extract_pcm(info, out_path, sr, cancel, progress, channel, _local=_local)
         errs = [ln for ln in lines if _ERR_LINE.search(ln)]
         raise FFmpegError((errs or lines or ["falha ao decodificar o áudio"])[-1])
-    note_read(info, io_stats[0], io_stats[1], t_start, t_end, rate,
-              parallel=area / (t_end - t_start) if t_end > t_start else 1.0, paced=paced or _repaced)
-    if limiter and info.duration > 0:
-        note_pace(info, rate, speed, io_stats[0] / info.duration)
+    if not _local:
+        wall = max(t_end - t_start, 1e-6)
+        parallel = max(1.0, area / wall)
+        note_read(info, io_stats[0], io_stats[1], t_start, t_end, rate,
+                  parallel=parallel, paced=paced or _repaced)
+        if limiter and info.duration > 0:
+            note_pace(info, rate, speed, io_stats[0] / info.duration)
+        elif not limiter:
+            note_mode(info, "seek", info.duration / wall * parallel, io_stats[0] / wall * parallel)
     replace_file(tmp, out_path)
     return os.path.getsize(out_path) // 2
 
